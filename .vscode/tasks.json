@@ -1,0 +1,104 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "ESP32-CAM control: Build",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe",
+      "args": [
+        "compile",
+        "-b",
+        "esp32:esp32:esp32cam",
+        "--build-path",
+        "${workspaceFolder}/.build/esp32_firmware",
+        "${workspaceFolder}/esp32_firmware"
+      ],
+      "group": "build",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "ESP32-CAM control: Build + Upload",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe",
+      "args": [
+        "compile",
+        "-u",
+        "-p",
+        "${input:port}",
+        "-b",
+        "esp32:esp32:esp32cam",
+        "--build-path",
+        "${workspaceFolder}/.build/esp32_firmware",
+        "${workspaceFolder}/esp32_firmware"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "ESP32-CAM control: view.py",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/esp32_firmware/view.py",
+        "--port",
+        "${input:port}"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "ESP32-CAM tracker (UART to STM32): Build",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe",
+      "args": [
+        "compile",
+        "-b",
+        "esp32:esp32:esp32cam",
+        "--build-path",
+        "${workspaceFolder}/.build/ball_track",
+        "${workspaceFolder}/vision/ball_track"
+      ],
+      "group": "build",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "ESP32-CAM tracker (UART to STM32): Build + Upload",
+      "type": "process",
+      "command": "${env:LOCALAPPDATA}/Programs/Arduino IDE/resources/app/lib/backend/resources/arduino-cli.exe",
+      "args": [
+        "compile",
+        "-u",
+        "-p",
+        "${input:port}",
+        "-b",
+        "esp32:esp32:esp32cam",
+        "--build-path",
+        "${workspaceFolder}/.build/ball_track",
+        "${workspaceFolder}/vision/ball_track"
+      ],
+      "group": "build",
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "ESP32-CAM tracker (UART to STM32): view.py",
+      "type": "process",
+      "command": "python",
+      "args": [
+        "${workspaceFolder}/vision/ball_track/view.py",
+        "--port",
+        "${input:port}"
+      ],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "port",
+      "type": "promptString",
+      "description": "ESP32-CAM COM port",
+      "default": "COM7"
+    }
+  ]
+}
