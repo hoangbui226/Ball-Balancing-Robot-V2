@@ -1,6 +1,24 @@
 # Ball Balancing Robot V2
 
+<p align="center">
+  <img src="media/cover.jpg" alt="Ball balancing robot with the ESP32-CAM on the camera tower" width="600">
+</p>
+
 A ball-on-plate balancer: a camera finds an orange ball, and three servos tilt the plate to keep the ball at the center.
+
+## Demo
+
+<p align="center">
+  <a href="media/demo.mp4">
+    <img src="media/demo.jpg" alt="Demo: the plate holding the ball at the center (click to play the video)" width="700">
+  </a>
+</p>
+
+Click the picture to play [`media/demo.mp4`](media/demo.mp4).
+
+| <img src="media/esp32_connections.jpg" alt="ESP32-CAM in its cradle on the camera tower" width="400"> | <img src="media/cad.png" alt="Fusion 360 model of the V2 mechanism" width="400"> |
+|:---:|:---:|
+| ESP32-CAM on the camera tower | Fusion 360 model |
 
 It runs in two configurations:
 
@@ -71,7 +89,7 @@ Control: error from plate center → deadband → PID → inverse kinematics →
 ## Hardware
 
 - ESP32-CAM (AI Thinker) with OV2640
-- 3× SG90 servos
+- 3× digital servos
 - 5 V supply that can deliver enough current for the servos
 - USB-serial adapter (FTDI or similar) for flashing the ESP32-CAM
 - An orange ball (a 40 mm ping-pong ball works well)
