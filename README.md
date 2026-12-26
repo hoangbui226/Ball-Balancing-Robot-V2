@@ -8,13 +8,11 @@ A ball-on-plate balancer: a camera finds an orange ball, and three servos tilt t
 
 ## Demo
 
-<p align="center">
-  <a href="media/demo.mp4">
-    <img src="media/demo.jpg" alt="Demo: the plate holding the ball at the center (click to play the video)" width="700">
-  </a>
-</p>
 
-Click the picture to play [`media/demo.mp4`](media/demo.mp4).
+
+https://github.com/user-attachments/assets/b278eb36-e348-46ca-82d8-a50c043ea860
+
+
 
 | <img src="media/esp32_connections.jpg" alt="ESP32-CAM in its cradle on the camera tower" width="400"> | <img src="media/cad.png" alt="Fusion 360 model of the V2 mechanism" width="400"> |
 |:---:|:---:|
