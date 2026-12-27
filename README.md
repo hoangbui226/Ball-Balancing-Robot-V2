@@ -117,7 +117,7 @@ flowchart LR
 |---|---|
 | ESP32-CAM (AI-Thinker) with OV2640 | 1 |
 | STM32 Nucleo-L152RE (only for the STM32 version) | 1 |
-| 20 kg digital servo, 180° | 3 |
+| ReadyToSky 20kg servos | 3 |
 | 5–6 V power supply for the servos | 1 |
 | USB-serial adapter, for flashing the ESP32-CAM | 1 |
 | Table tennis ball, orange | 1 |
