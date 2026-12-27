@@ -92,11 +92,11 @@ flowchart LR
 |---|---|---|
 | Plate | clear acrylic hexagon, 2 mm, about 19 cm across | 3D-printed hexagon, 4 mm, about 23 cm across (about 1.5× the area) |
 | Base | stacked round plates on standoffs, servos inside | one wide printed base (24 cm, printed in 3 parts and spliced), servos spread around the edge |
-| Arms | longer links, plate sits high above the servos | shorter links and horns, plate sits low and close to the base |
-| Camera | started under the plate, then moved to a tower | built-in printed tower (about 25 cm), with a camera cradle and cable guides |
+| Arms | servo horns point outward | servo horns point inward |
+| Camera | tower above the plate | printed tower (about 25 cm) with a camera cradle and cable guides |
 | Electronics | jumper wires to the Nucleo on the bench | KiCad carrier board ([`pcb/`](pcb/)) built into the base |
 | Boards | ESP32-CAM + STM32 Nucleo (both needed) | ESP32-CAM alone, **or** ESP32-CAM + STM32 |
-| Control | camera → PID → IK → servos | the same pipeline, with the IK rewritten for the V2 geometry and the PID retuned |
+| Control | camera → PID → IK → servos | same pipeline, new tuning adapted to the new CAD |
 
 ### What's new in V2
 
