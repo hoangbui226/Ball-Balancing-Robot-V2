@@ -90,18 +90,13 @@ flowchart LR
 
 | | V1 | V2 |
 |---|---|---|
+| Plate | clear acrylic hexagon, 2 mm, about 19 cm across | 3D-printed hexagon, 4 mm, about 23 cm across (about 1.5× the area) |
+| Base | stacked round plates on standoffs, servos inside | one wide printed base (24 cm, printed in 3 parts and spliced), servos spread around the edge |
+| Arms | longer links, plate sits high above the servos | shorter links and horns, plate sits low and close to the base |
+| Camera | started under the plate, then moved to a tower | built-in printed tower (about 25 cm), with a camera cradle and cable guides |
+| Electronics | jumper wires to the Nucleo on the bench | KiCad carrier board ([`pcb/`](pcb/)) built into the base |
 | Boards | ESP32-CAM + STM32 Nucleo (both needed) | ESP32-CAM alone, **or** ESP32-CAM + STM32 |
-| Mechanism | first design, clear acrylic plate | new CAD: new arm geometry, hexagon plate, camera tower with cable guides |
-| Electronics | wired to the Nucleo | KiCad carrier board ([`pcb/`](pcb/)) |
-| Plate center | (160, 140) | (167, 122) |
-| Deadband | ±10, hard cut | ±5, subtracted |
-| PID filter | on the whole output | ESP32: on D only. STM32: on the whole output |
-| Max tilt | 15° | 18° |
-| Tilt direction trim | none | `phi_off` |
-| IK | quadratic solve per arm, V1 dimensions | per-arm solve in its own plane, V2 dimensions, 90° = horn level |
-| Level pose | 62° | 90° |
-| Ball lost | back to center after 5 s | back to center after 1 s |
-| Tuning | edit code and reflash; MATLAB live plots | full-screen `view.py` app: live PID, live error plot, servo offsets in 0.01° steps |
+| Control | camera → PID → IK → servos | the same pipeline, with the IK rewritten for the V2 geometry and the PID retuned |
 
 ### What's new in V2
 
