@@ -86,7 +86,7 @@ flowchart LR
 
 | V1 | V2 |
 |:---:|:---:|
-| <img src="media/v1.jpg" alt="V1: ESP32-CAM under a clear acrylic plate, STM32 Nucleo on the bench" width="420"> | <img src="media/demo.jpg" alt="V2: hexagon plate, camera tower above it" width="420"> |
+| <img src="media/v1.jpg" alt="V1: clear acrylic plate, STM32 Nucleo in front" width="420"> | <img src="media/demo.jpg" alt="V2: hexagon plate, camera tower above it" width="420"> |
 
 | | V1 | V2 |
 |---|---|---|
