@@ -80,16 +80,6 @@ flowchart LR
 5. **Servos.** Driven by 50 Hz PWM, 500–2500 µs for 0–180°.
 6. **Ball lost.** If the ball is lost for 1 s, the error goes back to zero and the plate holds still.
 
-### What still differs between the two control firmwares
-
-| | ESP32-CAM | STM32 |
-|---|---|---|
-| Low-pass filter | on the D term only | on the whole PID output |
-| Servo command | float, 16-bit LEDC (about 0.03°/step) | whole degrees, TIM2/TIM3 (1 µs/step) |
-| Servo trim | 3 offsets, adjustable live in 0.01° steps | fixed in `servos_set_deg` (−10° on D13) |
-| PID tuning | live from `view.py` | edit `pid.c` and reflash |
-| Log | inside `view.py` | `x y dt` lines on the ST-Link COM port, 115200 baud |
-
 ## V1 vs V2
 
 [Ball Balancing Robot V1](https://github.com/hoangbui226/Ball-Balancing-Robot-V1) proved the idea. V2 is a new mechanism and new firmware.
