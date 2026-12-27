@@ -33,8 +33,8 @@ https://github.com/user-attachments/assets/b278eb36-e348-46ca-82d8-a50c043ea860
 |---|---|---|
 | Vision | ESP32-CAM, core 0 | ESP32-CAM |
 | Control (PID, IK, servos) | ESP32-CAM, core 1 | STM32 Nucleo-L152RE |
-| Link | none, same chip | UART, 460800 baud |
-| Boards | 1 (about €2) | 2 |
+| Communication | none, same chip | UART, 460800 baud |
+| Boards | 1 | 2 |
 | Firmware | [`esp32_firmware/`](esp32_firmware/) | [`vision/ball_track/`](vision/ball_track/) + [`firmware/`](firmware/) |
 | Tuning | [`esp32_firmware/view.py`](esp32_firmware/view.py): camera, live plot, live PID, servo offsets | [`vision/ball_track/view.py`](vision/ball_track/view.py): camera and color test; PID set in `pid.c` |
 
