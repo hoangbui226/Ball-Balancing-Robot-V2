@@ -4,11 +4,12 @@
 
 #include <math.h>
 
-static volatile float kp = 0.0053f;
-static volatile float ki = 0.0001f;
-static volatile float kd = 0.0053f;
-static volatile float alpha = 0.7f;
-static volatile float beta = 0.6f;
+static volatile float kp = 0.009f;
+static volatile float ki = 0.0008f;
+static volatile float kd = 0.007f;
+static volatile float alpha = 0.8f;
+static volatile float beta = 0.5f;
+static volatile float phi_off = -20.0f;  // deg, turns the tilt direction: camera axes vs IK axes
 
 static float prev_out_x;
 static float prev_out_y;
@@ -62,12 +63,12 @@ void pid(float err_x, float err_y, float *theta_deg, float *phi_deg)
   filtered_x = alpha * pid_x + (1.0f - alpha) * prev_out_x;
   filtered_y = alpha * pid_y + (1.0f - alpha) * prev_out_y;
 
-  phi = atan2f(filtered_y, filtered_x) * 57.2957795f; // which way to tilt
+  phi = fmodf(atan2f(filtered_y, filtered_x) * 57.2957795f + phi_off, 360.0f); // which way to tilt
   if (phi < 0.0f) {
     phi += 360.0f;
   }
   radius = sqrtf(filtered_x * filtered_x + filtered_y * filtered_y); 
-  *theta_deg = 15.0f * tanhf(beta * radius); // how much to tilt
+  *theta_deg = 18.0f * tanhf(beta * radius); // how much to tilt, below max_theta in ik.c
   *phi_deg = phi;
 
   prev_err_x = err_x;

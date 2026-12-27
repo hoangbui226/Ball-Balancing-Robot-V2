@@ -2,13 +2,15 @@
 
 #include <math.h>
 
-static const float top_radius = 7.20f;
-static const float upper_arm = 7.30f;
-static const float lower_arm = 4.60f;
-static const float bottom_radius = 4.00f;
-static const float height = 9.50f;
-static const float max_theta = 16.0f;
-static const float sqrt3 = 1.73205080757f; // 
+// Geometry in cm, measured in the V2 CAD (Ball Balancer V2.f3d)
+static const float top_radius = 6.173f;     // ball joint center -> plate center
+static const float upper_arm = 5.000f;      // link: horn-tip pivot -> ball joint center
+static const float lower_arm = 4.500f;      // horn: servo shaft -> horn-tip pivot
+static const float bottom_radius = 10.673f; // servo shaft -> center, horizontal
+static const float height = 5.000f;         // ball joint plane - servo shaft plane, plate level
+static const float max_theta = 20.0f;       // max plate tilt, deg (geometry reaches ~24)
+static const float servo_level = 90.0f;     // servo deg with the horn level (output = servo_level + horn angle)
+static const float sqrt3 = 1.73205080757f;
 static const float deg_to_rad = 0.01745329252f;
 static const float rad_to_deg = 57.2957795f;
 
@@ -88,87 +90,25 @@ static int top_joints(float a, float c, float q1, float q3,
   return 1;
 }
 
-/* Build quadratic r u^2 + s u + t = 0 for one arm's 2-link solve. */
-static void quad_arm1(float x1, float y1, float z1,
-                      float *r, float *s, float *t)
+/* One arm, in its own vertical plane: servo shaft at (bottom_radius, 0), ball joint at (rho, z).
+   Horn points inward. Returns its elevation in degrees (0 = level, + = up), 0 if unreachable.
+   dx cos(B) + z sin(B) = k, from |horn tip - ball joint| = upper_arm. */
+static int horn_angle(float rho, float z, float *out_deg)
 {
-  float p = (-x1 + sqrt3 * y1 - 2.0f * bottom_radius) / z1;
-  float v = (x1 * x1 + y1 * y1 + z1 * z1 + lower_arm * lower_arm
-             - upper_arm * upper_arm - bottom_radius * bottom_radius)
-            / (2.0f * z1);
-  *r = p * p + 4.0f;
-  *s = 2.0f * p * v + 4.0f * bottom_radius;
-  *t = v * v + bottom_radius * bottom_radius - lower_arm * lower_arm;
-}
+  float dx = bottom_radius - rho;
+  float k = (dx * dx + z * z + lower_arm * lower_arm - upper_arm * upper_arm) / (2.0f * lower_arm);
+  float r = sqrtf(dx * dx + z * z);
+  float ratio;
 
-static void quad_arm2(float x2, float z2, float *r, float *s, float *t)
-{
-  float p = (bottom_radius - x2) / z2;
-  float v = (x2 * x2 + z2 * z2 - bottom_radius * bottom_radius
-             + lower_arm * lower_arm - upper_arm * upper_arm)
-            / (2.0f * z2);
-  *r = p * p + 1.0f;
-  *s = 2.0f * (p * v - bottom_radius);
-  *t = v * v - lower_arm * lower_arm + bottom_radius * bottom_radius;
-}
-
-static void quad_arm3(float x3, float y3, float z3,
-                      float *r, float *s, float *t)
-{
-  float p = (-x3 - sqrt3 * y3 - 2.0f * bottom_radius) / z3;
-  float v = (x3 * x3 + y3 * y3 + z3 * z3 + lower_arm * lower_arm
-             - upper_arm * upper_arm - bottom_radius * bottom_radius)
-            / (2.0f * z3);
-  *r = p * p + 4.0f;
-  *s = 2.0f * p * v + 4.0f * bottom_radius;
-  *t = v * v + bottom_radius * bottom_radius - lower_arm * lower_arm;
-}
-
-/* Solve quads -> link coords, then horn angles in degrees.
-   Returns 0 if unreachable (negative disc or under-sqrt). */
-static int solve_servo_angles(float r1, float s1, float t1,
-                              float r2, float s2, float t2,
-                              float r3, float s3, float t3,
-                              float *out1, float *out2, float *out3)
-{
-  float disc1 = s1 * s1 - 4.0f * r1 * t1;
-  float disc2 = s2 * s2 - 4.0f * r2 * t2;
-  float disc3 = s3 * s3 - 4.0f * r3 * t3;
-  float c11;
-  float c13;
-  float c21;
-  float c23;
-  float c31;
-  float c33;
-  float under1;
-  float under2;
-  float under3;
-
-  if (disc1 < 0.0f || disc2 < 0.0f || disc3 < 0.0f) {
+  if (r < 1.0e-4f) {
     return 0;
   }
-
-  c11 = (-s1 - sqrtf(disc1)) / (2.0f * r1);
-  under1 = lower_arm * lower_arm - 4.0f * c11 * c11
-           - 4.0f * bottom_radius * c11 - bottom_radius * bottom_radius;
-  c21 = (-s2 + sqrtf(disc2)) / (2.0f * r2);
-  under2 = lower_arm * lower_arm - (c21 - bottom_radius) * (c21 - bottom_radius);
-  c31 = (-s3 - sqrtf(disc3)) / (2.0f * r3);
-  under3 = lower_arm * lower_arm - 4.0f * c31 * c31
-           - 4.0f * bottom_radius * c31 - bottom_radius * bottom_radius;
-  if (under1 < 0.0f || under2 < 0.0f || under3 < 0.0f) {
+  ratio = k / r;
+  if (ratio > 1.0f || ratio < -1.0f) {
     return 0;
   }
-
-  c13 = sqrtf(under1);
-  c23 = sqrtf(under2);
-  c33 = sqrtf(under3);
-
-  *out1 = atan2f(sqrtf(c11 * c11 + 3.0f * c11 * c11) - bottom_radius, c13)
-          * rad_to_deg;
-  *out2 = (1.57079632679f - atan2f(c23, c21 - bottom_radius)) * rad_to_deg;
-  *out3 = atan2f(sqrtf(c31 * c31 + 3.0f * c31 * c31) - bottom_radius, c33)
-          * rad_to_deg;
+  /* minus branch: the one through the level pose (horn level, link vertical) */
+  *out_deg = (atan2f(z, dx) - acosf(ratio)) * rad_to_deg;
   return 1;
 }
 
@@ -192,15 +132,6 @@ int ik_solve(float theta_deg, float phi_deg, float *deg1, float *deg2, float *de
   float x3;
   float y3;
   float z3;
-  float r1;
-  float s1;
-  float t1;
-  float r2;
-  float s2;
-  float t2;
-  float r3;
-  float s3;
-  float t3;
   float out1;
   float out2;
   float out3;
@@ -220,16 +151,17 @@ int ik_solve(float theta_deg, float phi_deg, float *deg1, float *deg2, float *de
     return 0;
   }
 
-  quad_arm1(x1, y1, z1, &r1, &s1, &t1);
-  quad_arm2(x2, z2, &r2, &s2, &t2);
-  quad_arm3(x3, y3, z3, &r3, &s3, &t3);
-
-  if (!solve_servo_angles(r1, s1, t1, r2, s2, t2, r3, s3, t3,
-                          &out1, &out2, &out3)) {
+  if (!horn_angle(sqrtf(x1 * x1 + y1 * y1), z1, &out1)
+      || !horn_angle(x2, z2, &out2)
+      || !horn_angle(sqrtf(x3 * x3 + y3 * y3), z3, &out3)) {
     keep_last(deg1, deg2, deg3);
     return 0;
   }
 
+  /* horn angle -> servo deg; if the startup sweep moves the horns DOWN, use servo_level - out */
+  out1 = servo_level + out1;
+  out2 = servo_level + out2;
+  out3 = servo_level + out3;
   prev_deg1 = out1;
   prev_deg2 = out2;
   prev_deg3 = out3;

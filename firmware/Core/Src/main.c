@@ -48,7 +48,7 @@ TIM_HandleTypeDef htim3;
 /* Plate center, in camera half pixels. */
 static const int center_x = 167;
 static const int center_y = 122;
-static const int deadband = 10;
+static const int deadband = 5;  /* half pixels; subtracted, so there is no jump at its edge */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -93,15 +93,15 @@ static void servos_set_deg(int a, int b, int c)
   pulse_restart(TIM3);
 }
 
-/* Ends at 62 deg: plate level. */
+/* Ends at 90 deg: horns level (servo_level in ik.c). */
 static void servos_startup(void)
 {
-  servos_set_deg(95, 95, 95);
-  HAL_Delay(600);
-  servos_set_deg(10, 10, 10);
-  HAL_Delay(600);
-  servos_set_deg(62, 62, 62);
-  HAL_Delay(1000);
+  servos_set_deg(90, 90, 90);
+  HAL_Delay(500);
+  servos_set_deg(115, 115, 115);
+  HAL_Delay(500);
+  servos_set_deg(90, 90, 90);
+  HAL_Delay(500);
 }
 
 static int float_to_deg(float degrees)
@@ -256,22 +256,19 @@ static int camera_read(int *x, int *y)
 
 static void control_step(int x, int y)
 {
-  int err_x = x - center_x;
-  int err_y = y - center_y;
+  float err_x = (float)(x - center_x);
+  float err_y = (float)(y - center_y);
   float theta;  /* tilt amount */
   float phi;    /* tilt direction */
   float deg1;
   float deg2;
   float deg3;
 
-  if (err_x >= -deadband && err_x <= deadband) {
-    err_x = 0;
-  }
-  if (err_y >= -deadband && err_y <= deadband) {
-    err_y = 0;
-  }
+  /* Subtract the deadband (no 0 -> 6 step at its edge, that step kicks the D term) */
+  err_x = err_x > deadband ? err_x - deadband : (err_x < -deadband ? err_x + deadband : 0.0f);
+  err_y = err_y > deadband ? err_y - deadband : (err_y < -deadband ? err_y + deadband : 0.0f);
 
-  pid((float)err_x, (float)err_y, &theta, &phi);
+  pid(err_x, err_y, &theta, &phi);
   phi += 180.0f;
   if (phi >= 360.0f) {
     phi -= 360.0f;

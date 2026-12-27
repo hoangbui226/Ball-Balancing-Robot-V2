@@ -34,7 +34,7 @@
 static const int kBaud = 1500000;
 static const int kStm32Baud = 460800;  // must match USART1->BRR in the STM32 main.c
 static const int kStm32TxPin = 13;
-static const int64_t kLostHoldUs = 5000000; // then the UART position returns to the plate center
+static const int64_t kLostHoldUs = 1000000; // ball lost 1 s, then the UART position returns to the plate center
 static const int kCenterX2 = 167;  // plate center in half-pixels, must match center_x, center_y in main.c
 static const int kCenterY2 = 122;
 static const size_t kFrameBytes = 160 * 120 * 2;  // QQVGA YUV422
