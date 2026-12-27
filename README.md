@@ -84,6 +84,10 @@ flowchart LR
 
 [Ball Balancing Robot V1](https://github.com/hoangbui226/Ball-Balancing-Robot-V1) proved the idea. V2 is a new mechanism and new firmware.
 
+| V1 | V2 |
+|:---:|:---:|
+| <img src="media/v1.jpg" alt="V1: ESP32-CAM under a clear acrylic plate, STM32 Nucleo on the bench" width="420"> | <img src="media/demo.jpg" alt="V2: hexagon plate, camera tower above it" width="420"> |
+
 | | V1 | V2 |
 |---|---|---|
 | Boards | ESP32-CAM + STM32 Nucleo (both needed) | ESP32-CAM alone, **or** ESP32-CAM + STM32 |
