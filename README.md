@@ -94,7 +94,6 @@ flowchart LR
 | Base | stacked round plates on standoffs, servos inside | one wide printed base (24 cm, printed in 3 parts and spliced), servos spread around the edge |
 | Arms | servo horns point outward | servo horns point inward |
 | Camera | tower above the plate | printed tower (about 25 cm) with a camera cradle and cable guides |
-| Electronics | jumper wires to the Nucleo on the bench | KiCad carrier board ([`pcb/`](pcb/)) built into the base |
 | Boards | ESP32-CAM + STM32 Nucleo (both needed) | ESP32-CAM alone, **or** ESP32-CAM + STM32 |
 | Control | camera → PID → IK → servos | same pipeline, new tuning adapted to the new CAD |
 
