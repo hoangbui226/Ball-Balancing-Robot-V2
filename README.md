@@ -119,7 +119,7 @@ Core 0 passes each new `x, y` to the control task through a one-slot queue, so t
   - PID gains changed live over serial, and saved back into `pid.c`;
   - a **Settings** mode that holds the plate at its level pose while you trim each servo in 0.01° steps;
   - a live log of `x`, `y` and the time between two positions.
-- **About twice the control rate.** Moving the servos from LEDC to MCPWM and giving vision its own core raised the loop from about 20 Hz to about 39 Hz, both read in `view.py` with the video on.
+- **Same latency as V1, without the second board.** A new position is ready 19–20 ms after the sensor starts the frame: about 17 ms of readout, then 1.7 ms of ball search. The servos moved from LEDC to MCPWM and vision got its own core, so servo updates no longer hold up the camera.
 
 ## Hardware
 
@@ -258,7 +258,7 @@ This shows the camera picture and what the STM32 receives, and has sliders for t
 
 ## Status and known limits
 
-- With `view.py` open, the ESP32-only control loop runs at **about 39 Hz**. The camera runs at 60 fps, and most positions arrive 16–17 ms apart, but some frames are still lost, which leaves gaps of 33 or 50 ms. The rate without `view.py` has not been measured since the last change.
+- On the ESP32-CAM, a ball position is ready **19–20 ms** after the sensor starts the frame. Most of that is the sensor sending the picture; the ball search takes about 1.7 ms.
 - The video stream is limited to about 3–4 fps by the serial link. It is for debugging only: the robot does not need it.
 - Detection depends on lighting: strong glare on the plate can bias the measured ball center. Diffuse light works best.
 - The STM32 firmware with the V2 IK builds, but has not yet been tested on the V2 mechanism.
