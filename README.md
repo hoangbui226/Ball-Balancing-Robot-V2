@@ -93,7 +93,7 @@ Core 0 passes each new `x, y` to the control task through a one-slot queue, so t
 
 ### What's new in V2
 
-- **Runs on a single ESP32-CAM.** Vision and control share one chip, one core each, so V1's STM32 and the UART link are gone.
+- **Runs on a single ESP32-CAM.** Vision and control share one chip, one core each.
 - **New mechanism.** A redesigned base, arms, plate and camera tower in Fusion 360 ([`cad/`](cad/)), with print files in [`print/`](print/).
 - **New inverse kinematics** matching the V2 geometry.
 - **Smoother control.** A smaller, subtracted deadband with no step at its edge, a higher tilt limit, and a tilt direction trim.
