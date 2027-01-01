@@ -70,15 +70,26 @@ flowchart LR
    - The error is the ball's distance from the plate center, (167, 122) in half pixels.
    - A deadband of ±5 is *subtracted* from the error, so the error has no jump when the ball leaves the deadband.
 3. **PID.**
-   - One PID per axis, followed by a low-pass filter. The result is a tilt direction and a tilt amount.
+   - One PID per axis, with a low-pass filter. The result is a tilt direction and a tilt amount.
    - The tilt amount is capped at 18° by `tanh`.
    - `phi_off` (−20°) turns the tilt direction to match the camera's axes with the IK axes.
 4. **Inverse kinematics.**
    - Turns the tilt into three servo angles, using dimensions measured in the V2 CAD.
    - Each arm is solved in its own vertical plane.
    - 90° is the servo angle where the horn is level.
-5. **Servos.** Driven by 50 Hz PWM, 500–2500 µs for 0–180°.
+5. **Servos.**
+   - Driven by 50 Hz PWM, 500–2500 µs for 0–180°.
+   - The ESP32 uses its MCPWM unit. Setting a new angle is only a register write, so the control task does not wait for the 20 ms servo period.
 6. **Ball lost.** If the ball is lost for 1 s, the error goes back to zero and the plate holds still.
+
+### Who does what on the ESP32-CAM
+
+| Core 0: vision | Core 1: control and the rest |
+|---|---|
+| receive frames from the camera (driver task) | PID, inverse kinematics, servos (control task) |
+| find the ball, output `x, y` | hand frames to vision, read commands, send pictures and logs |
+
+Core 0 passes each new `x, y` to the control task through a one-slot queue, so the servos always get the newest position.
 
 ## V1 vs V2
 
@@ -106,8 +117,9 @@ flowchart LR
 - **Tuning app** ([`esp32_firmware/view.py`](esp32_firmware/view.py)):
   - a full-screen camera view with the ball's path, plus a live plot of the error;
   - PID gains changed live over serial, and saved back into `pid.c`;
-  - a **Settings** mode that holds the plate at its level pose while you trim each servo in 0.01° steps.
-- **Video never slows control.** Pictures stream to the PC only as fast as the serial buffer takes them. Every frame's ball position still reaches the controller.
+  - a **Settings** mode that holds the plate at its level pose while you trim each servo in 0.01° steps;
+  - a live log of `x`, `y` and the time between two positions.
+- **About twice the control rate.** Moving the servos from LEDC to MCPWM and giving vision its own core raised the loop from about 20 Hz to about 39 Hz, both read in `view.py` with the video on.
 
 ## Hardware
 
@@ -169,10 +181,15 @@ python esp32_firmware/view.py --port COM7
 
 Close the Arduino Serial Monitor first, because it holds the port.
 
+<p align="center">
+  <img src="media/app.png" alt="view.py: camera picture with the detected ball, error plot, PID boxes and log" width="800">
+</p>
+
 The app shows:
 - the live camera picture, with the detected ball, its recent path and the deadband square;
 - a live plot of the error from the plate center;
-- the control loop's sample rate.
+- the control loop's sample rate;
+- a log with one line per frame: `x`, `y` and `dt`, the milliseconds since the previous position.
 
 From the app you can:
 - **Tune PID live** (kp, ki, kd, alpha, beta, phi_off). Save sends the values to the ESP32 and writes them into `pid.c`.
@@ -181,6 +198,19 @@ From the app you can:
 Saved values are written to the source files. Flash once more to keep them after the ESP32 resets.
 
 Keys: `m` toggles the color mask, `F11` switches to full screen, `Esc` leaves full screen, `q` quits. Left-click a pixel to print its Y / Cb / Cr values.
+
+### Detailed log
+
+Without `view.py`, the ESP32 prints a detailed log that any serial terminal can read at 1500000 baud:
+
+| Line | Shows |
+|---|---|
+| `[sum]` | once a second: sensor frame rate, frames received, frames processed |
+| `[cam]` | each frame: time since the last one, and how many sensor frames were missed |
+| `[det]` | each step of finding the ball, and the result |
+| `[ctl]` | how long the control step took, and the delay since the frame started |
+
+The log stops once `view.py` has connected. Reset the ESP32 to get it back. To turn it off, set `log_verbose` to `false` in [`cam.cpp`](esp32_firmware/cam.cpp).
 
 ---
 
@@ -228,8 +258,8 @@ This shows the camera picture and what the STM32 receives, and has sliders for t
 
 ## Status and known limits
 
-- On the real hardware, the ESP32-only control loop currently runs at **about 20 Hz**, against a target of 60 Hz. The cause (camera exposure or detection time) is still being investigated.
-- The video stream is limited to about 3–4 fps by the serial link. It is for debugging only and does not affect control.
+- With `view.py` open, the ESP32-only control loop runs at **about 39 Hz**. The camera runs at 60 fps, and most positions arrive 16–17 ms apart, but some frames are still lost, which leaves gaps of 33 or 50 ms. The rate without `view.py` has not been measured since the last change.
+- The video stream is limited to about 3–4 fps by the serial link. It is for debugging only: the robot does not need it.
 - Detection depends on lighting: strong glare on the plate can bias the measured ball center. Diffuse light works best.
 - The STM32 firmware with the V2 IK builds, but has not yet been tested on the V2 mechanism.
 

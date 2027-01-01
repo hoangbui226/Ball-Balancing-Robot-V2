@@ -10,6 +10,7 @@ PID boxes: Save (or Enter) sends "P kp ki kd alpha beta phi_off" live and writes
 (start values are read from pid.c, so they stay next time; flash once to keep them after an ESP32 reset).
 Settings button: the plate holds its startup pose (90, 90, 90 + offsets) and ignores the ball until you leave;
 the sliders / buttons move each servo offset live ("L on o1 o2 o3"), Save writes them into control.cpp.
+LOG box: every frame's ball x, y (half pixels) and ms since the previous frame, from the picture headers.
 Keys (outside the boxes): m toggle mask, F11 full screen, Esc leave full screen, q quit.
 """
 
@@ -467,6 +468,13 @@ def main():
              bg=PANEL_BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w").pack(
         side="bottom", fill="x", padx=16, pady=12)
 
+    # Log: one line per frame, x y and the time since the previous frame
+    log = tk.Text(panel, height=10, bg="#0d1117", fg=FG, font=("Consolas", 10), relief="flat",
+                  highlightthickness=0, state="disabled")
+    log.pack(side="bottom", fill="x", padx=16)
+    tk.Label(panel, text="LOG  (x y, ms between frames)", bg=PANEL_BG, fg=MUTED, font=(FONT, 10, "bold"),
+             anchor="w").pack(side="bottom", fill="x", padx=16, pady=(12, 4))
+
     state = {"yuyv": None, "scale": 1.0, "ox": 0, "oy": 0, "click": "", "mask": True, "run": True}
     history = collections.deque(maxlen=PLOT_MS // 10)  # (ms, x2, y2, found, center_x2, center_y2)
     pictures = collections.deque(maxlen=20)  # arrival times, for pictures/s
@@ -517,6 +525,7 @@ def main():
             if pending:
                 buf.extend(port.read(pending))
             latest = None
+            lines = []
             while True:
                 got = take_frame(buf)
                 if got is None:
@@ -525,7 +534,15 @@ def main():
                 for ms, x2, y2, found in got[2]:
                     if history and ms < history[-1][0]:
                         history.clear()  # ESP32 restarted
+                    dt = ms - history[-1][0] if history else 0
                     history.append((ms, x2, y2, found, CENTER_X2, CENTER_Y2))
+                    lines.append(f"x {x2:4d}  y {y2:4d}  dt {dt:3d} ms" + ("" if found else "  LOST"))
+            if lines:
+                log.config(state="normal")
+                log.insert("end", "\n".join(lines) + "\n")
+                log.delete("1.0", "end-301l")  # keep the last 300 lines
+                log.see("end")
+                log.config(state="disabled")
             if latest is None:
                 time.sleep(0.002)
                 continue

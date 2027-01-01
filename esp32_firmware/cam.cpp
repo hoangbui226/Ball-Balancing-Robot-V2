@@ -1,4 +1,6 @@
-// Camera side: grab frames, find the orange ball, call control_step() per frame, stream pictures to view.py.
+// Camera side: grab frames, find the orange ball, hand x, y to the control task, stream pictures to view.py.
+// Core 0: vision only (the camera driver's own task + the detect task).
+// Core 1: control task (control_step: PID, IK, servos) + loop(): frames, commands, pictures, logs.
 // USB: ball line "x: y: frame: q: det:" per frame, or pictures once view.py opens. x, y in half pixels.
 // Commands from view.py: "S ..." camera settings (starts the picture stream), "O cr_min cb_max y_min" orange test,
 // "P kp ki kd alpha beta phi_off" PID gains, "L on o1 o2 o3" settings: hold level + servo offsets (deg).
@@ -7,7 +9,9 @@
 #include <atomic>
 #include <string.h>
 #include "esp_camera.h"
+#include "driver/pulse_cnt.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -35,6 +39,93 @@ static volatile int y_min = 40;
 
 // Pictures go out only after view.py sends its first "S"
 static volatile bool stream_on = false;
+
+// Full log of every frame ([cam] on core 1, [det] on core 0) instead of the short "x: y:" line.
+// About 300 bytes per frame; off while pictures stream, like the short line.
+static const bool log_verbose = true;
+static const float sensor_frame_ms = 1000.0f / 60.0f;  // expected sensor period, to count dropped frames
+
+// What locate() did, for the verbose log (detect task only)
+struct LocateLog {
+  int best_col;
+  int best_row;
+  int best_count;   // orange pixels in the best 3x3 block of cells
+  int grid_us;
+  int passes;       // centroid passes done
+  float pass_x[3];
+  float pass_y[3];
+  int pass_n[3];
+  const char *fail; // why no ball, or nullptr
+};
+static LocateLog locate_log;
+
+// Sensor frames, counted in hardware on the VSYNC pin (PCNT), next to the camera driver's own VSYNC interrupt.
+// Sensor frames vs frames the driver hands us tells where frames go missing.
+static const int vsync_limit = 30000;  // PCNT wraps to 0 here
+static pcnt_unit_handle_t vsync_unit = nullptr;
+static std::atomic<int> detect_done{0};  // frames detected, for the 1 s summary
+
+// Before esp_camera_init(), so the driver's VSYNC setup comes last
+static void vsync_begin() {
+  pcnt_unit_config_t unit_cfg = {};
+  unit_cfg.low_limit = -1;
+  unit_cfg.high_limit = vsync_limit;
+  pcnt_chan_config_t chan_cfg = {};
+  chan_cfg.edge_gpio_num = VSYNC_GPIO_NUM;
+  chan_cfg.level_gpio_num = -1;
+  pcnt_channel_handle_t chan = nullptr;
+  if (pcnt_new_unit(&unit_cfg, &vsync_unit) != ESP_OK || pcnt_new_channel(vsync_unit, &chan_cfg, &chan) != ESP_OK ||
+      pcnt_channel_set_edge_action(chan, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD) != ESP_OK ||
+      pcnt_unit_enable(vsync_unit) != ESP_OK || pcnt_unit_clear_count(vsync_unit) != ESP_OK ||
+      pcnt_unit_start(vsync_unit) != ESP_OK) {
+    Serial.println("[cam] VSYNC counter failed, vsync counts will read 0");
+    vsync_unit = nullptr;
+  }
+}
+
+static int vsync_count() {
+  int count = 0;
+  if (vsync_unit != nullptr) {
+    pcnt_unit_get_count(vsync_unit, &count);
+  }
+  return count;
+}
+
+// Sensor-bank register (OV2640 bank 1: bit 8 of reg selects it in the driver's get_reg)
+static int sensor_reg(int addr) {
+  sensor_t *sensor = esp_camera_sensor_get();
+  return sensor->get_reg(sensor, 0x100 | addr, 0xff);
+}
+
+// Once a second: rates and the sensor registers that set its frame time
+static void log_summary(int fbs, int offered, int skipped, int bad, int64_t wait_us_sum) {
+  static int64_t last_us = 0;
+  static int last_vsync = 0;
+  static int last_detect = 0;
+  int64_t now = esp_timer_get_time();
+  if (last_us == 0) {
+    last_us = now;
+    last_vsync = vsync_count();
+    last_detect = detect_done.load();
+    return;
+  }
+  float secs = (now - last_us) / 1e6f;
+  int vs = vsync_count();
+  int vsync_frames = (vs - last_vsync + vsync_limit) % vsync_limit;
+  int detected = detect_done.load() - last_detect;
+  int aec = (sensor_reg(0x45) & 0x3f) << 10 | sensor_reg(0x10) << 2 | (sensor_reg(0x04) & 0x03);
+  int dummy_lines = sensor_reg(0x2e) << 8 | sensor_reg(0x2d);
+  int frame_adj = sensor_reg(0x47) << 8 | sensor_reg(0x46);
+  Serial.printf("[sum] %.2fs: sensor %.1f fps (VSYNC) | driver %.1f fb/s | detect %.1f/s | offered %d skipped %d bad %d"
+                " | fb_get wait avg %.1fms | CLKRC=0x%02x COM7=0x%02x COM8=0x%02x AEC=%d dummy_lines=%d frame_adj=%d"
+                " REG2A=0x%02x FRARL=0x%02x\n",
+                secs, vsync_frames / secs, fbs / secs, detected / secs, offered, skipped, bad,
+                fbs ? wait_us_sum / 1000.0f / fbs : 0.0f, sensor_reg(0x11), sensor_reg(0x12), sensor_reg(0x13), aec,
+                dummy_lines, frame_adj, sensor_reg(0x2a), sensor_reg(0x2b));
+  last_us = now;
+  last_vsync = vs;
+  last_detect = detect_done.load();
+}
 
 struct BallFit {
   bool found;
@@ -65,6 +156,7 @@ static uint8_t *job_yuv = nullptr;
 static uint8_t *out_yuv = nullptr;
 static size_t job_len = 0;
 static int job_frame_ms = 0;
+static uint32_t job_id = 0;  // camera frame number, for the log
 static int64_t job_ts_us = 0;
 static int job_width = 0;
 static int job_height = 0;
@@ -73,6 +165,18 @@ static int out_width = 0;
 static int out_height = 0;
 static uint32_t out_sum = 0;
 static std::atomic<bool> job_ready{false};
+static std::atomic<bool> job_done{false};  // detect finished job_yuv; loop() publishes it, then frees it
+
+// Detect (core 0) -> control task (core 1): the newest ball position and its log line
+struct BallMsg {
+  int x;
+  int y;
+  uint32_t id;
+  int64_t ts_us;  // frame VSYNC time
+  char text[384]; // log line to print on core 1, or empty
+};
+static QueueHandle_t ball_queue = nullptr;  // length 1, overwritten: control always gets the newest frame
+static BallMsg ball_msg;                    // detect task only (too big for its stack)
 static std::atomic<bool> out_ready{false};
 static TaskHandle_t detect_task = nullptr;
 
@@ -165,6 +269,7 @@ static void apply_command(const char *line) {
     return;
   }
   stream_on = true;
+  esp_log_level_set("*", ESP_LOG_NONE);  // driver logs (cam_hal ...) go straight to USB and would break pictures
 
   sensor_t *sensor = esp_camera_sensor_get();
   brightness = constrain(brightness, -2, 2);
@@ -286,7 +391,10 @@ static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
   fit->y = 0.0f;
   fit->r = 0.0f;
   fit->count = 0;
+  int64_t grid_start = esp_timer_get_time();
+  locate_log = {};
   if (cols * rows > max_cells) {
+    locate_log.fail = "grid too big";
     return false;
   }
   memset(counts, 0, sizeof(counts[0]) * cols * rows);
@@ -318,7 +426,12 @@ static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
       }
     }
   }
+  locate_log.best_col = best_col;
+  locate_log.best_row = best_row;
+  locate_log.best_count = best_count;
+  locate_log.grid_us = (int)(esp_timer_get_time() - grid_start);
   if (best_count < min_ball_pixels) {
+    locate_log.fail = "too few orange pixels in the grid";
     return false;
   }
 
@@ -326,7 +439,12 @@ static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
   cy = (best_row + 0.5f) * cell_size;
   for (int i = 0; i < centroid_passes; i++) {
     pixel_count = window_centroid(yuv, width, height, cx, cy, crmin, cbmax, ymin, &cx, &cy);
+    locate_log.pass_x[i] = cx;
+    locate_log.pass_y[i] = cy;
+    locate_log.pass_n[i] = pixel_count;
+    locate_log.passes = i + 1;
     if (pixel_count < min_ball_pixels) {
+      locate_log.fail = "too few orange pixels in the centroid window";
       return false;
     }
   }
@@ -338,15 +456,7 @@ static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
   return true;
 }
 
-// Ball line on USB, skipped while pictures stream (it would break their checksum)
-static void send_ball_line(int x, int y, int frame_ms, int queue_us, int detect_us) {
-  if (stream_on) {
-    return;
-  }
-  Serial.printf("x: %d, y: %d, frame: %d, q: %d, det: %d\n", x, y, frame_ms, queue_us, detect_us);
-}
-
-// Per frame: locate ball (hold last / fall back to center if lost), drive servos, log
+// Per frame: locate ball (hold last / fall back to center if lost), send x, y to the control task
 static void report_and_control(const uint8_t *yuv, int width, int height, int frame_ms) {
   static int prev_x = center_x;
   static int prev_y = center_y;
@@ -375,15 +485,63 @@ static void report_and_control(const uint8_t *yuv, int width, int height, int fr
     x = half_px(job_fit.x);
     y = half_px(job_fit.y);
   }
+  char *text = ball_msg.text;
+  text[0] = 0;
+  // Logs are printed on core 1, skipped while pictures stream (text would break their checksum)
+  if (!stream_on && !log_verbose) {
+    snprintf(text, sizeof(ball_msg.text), "x: %d, y: %d, frame: %d, q: %d, det: %d\n", x, y, frame_ms, queue_us,
+             detect_us);
+  }
+  if (log_verbose && !stream_on) {
+    const LocateLog &l = locate_log;
+    int len = snprintf(text, sizeof(ball_msg.text), "[det] #%u t=%.1fms q=%.1fms grid: cell(%d,%d) n=%d in %dus", (unsigned)job_id,
+                       detect_start / 1000.0f, queue_us / 1000.0f, l.best_col, l.best_row, l.best_count, l.grid_us);
+    for (int i = 0; i < l.passes; i++) {
+      len += snprintf(text + len, sizeof(ball_msg.text) - len, " | pass%d (%.1f,%.1f) n=%d", i + 1, l.pass_x[i], l.pass_y[i],
+                      l.pass_n[i]);
+    }
+    if (found) {
+      len += snprintf(text + len, sizeof(ball_msg.text) - len, " | FOUND x=%d y=%d r=%.1f", x, y, job_fit.r);
+    } else {
+      len += snprintf(text + len, sizeof(ball_msg.text) - len, " | LOST (%s) for %dms -> %s x=%d y=%d",
+                      l.fail ? l.fail : "?", (int)((esp_timer_get_time() - lost_us) / 1000),
+                      x == center_x && y == center_y ? "center" : "hold last", x, y);
+    }
+    snprintf(text + len, sizeof(ball_msg.text) - len, " | det=%dus\n", detect_us);
+  }
   prev_x = x;
   prev_y = y;
-  control_step(x, y);
+  ball_msg.x = x;
+  ball_msg.y = y;
+  ball_msg.id = job_id;
+  ball_msg.ts_us = job_ts_us;
+  xQueueOverwrite(ball_queue, &ball_msg);
+  detect_done.fetch_add(1);
   if (sample_count == max_samples) {  // picture still sending: drop the oldest
     memmove(samples, samples + 1, sizeof(Sample) * (max_samples - 1));
     sample_count--;
   }
   samples[sample_count++] = {(uint32_t)(job_ts_us / 1000), x, y, found};
-  send_ball_line(x, y, frame_ms, queue_us, detect_us);
+}
+
+// Control task (core 1): servos follow every new ball position; a slow servo write no longer holds up vision
+static void control_loop(void *) {
+  static BallMsg msg;
+  for (;;) {
+    if (xQueueReceive(ball_queue, &msg, portMAX_DELAY) != pdTRUE) {
+      continue;
+    }
+    if (msg.text[0] != 0) {
+      Serial.print(msg.text);
+    }
+    int64_t start = esp_timer_get_time();
+    control_step(msg.x, msg.y);
+    if (log_verbose && !stream_on) {
+      int64_t end = esp_timer_get_time();
+      Serial.printf("[ctl] #%u t=%.1fms control_step(%d, %d) %dus, %.1fms after the frame's VSYNC\n",
+                    (unsigned)msg.id, start / 1000.0f, msg.x, msg.y, (int)(end - start), (end - msg.ts_us) / 1000.0f);
+    }
+  }
 }
 
 // Hand the finished frame to the picture sender
@@ -406,14 +564,13 @@ static void publish_picture() {
   out_ready.store(true, std::memory_order_release);
 }
 
-// Detect task (core 0): runs once per offered frame
+// Detect task (core 0): runs once per offered frame, vision only
 static void detect_loop(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (job_ready.load(std::memory_order_acquire)) {
       report_and_control(job_yuv, job_width, job_height, job_frame_ms);
-      publish_picture();
-      job_ready.store(false, std::memory_order_release);
+      job_done.store(true, std::memory_order_release);  // loop() publishes the picture and frees job_yuv
     }
   }
 }
@@ -435,7 +592,8 @@ static int picture_header(char *text, int size) {
 }
 
 // Copy a camera frame to the detect task if it is free
-static bool offer_frame(const uint8_t *yuv, size_t len, int width, int height, int frame_ms, int64_t ts_us) {
+static bool offer_frame(const uint8_t *yuv, size_t len, int width, int height, int frame_ms, int64_t ts_us,
+                        uint32_t id) {
   if (detect_task == nullptr || job_yuv == nullptr || len > frame_bytes || len == 0) {
     return false;
   }
@@ -448,6 +606,7 @@ static bool offer_frame(const uint8_t *yuv, size_t len, int width, int height, i
   job_height = height;
   job_frame_ms = frame_ms;
   job_ts_us = ts_us;
+  job_id = id;
   job_ready.store(true, std::memory_order_release);
   xTaskNotifyGive(detect_task);
   return true;
@@ -488,6 +647,9 @@ static void send_picture_some() {
 
 // Camera, frame buffers, then the detect task (core 0). Halts with a message on failure.
 void cam_begin() {
+  if (log_verbose) {
+    vsync_begin();
+  }
   if (!start_camera()) {
     while (true) {
       Serial.println("camera failed");
@@ -513,6 +675,9 @@ void cam_begin() {
       delay(1000);
     }
   }
+  ball_queue = xQueueCreate(1, sizeof(BallMsg));
+  // Above loop() (priority 1), so servos update as soon as a position arrives, even while loop() waits for a frame
+  xTaskCreatePinnedToCore(control_loop, "control", 6144, nullptr, 3, nullptr, 1);
   xTaskCreatePinnedToCore(detect_loop, "detect", 8192, nullptr, 2, &detect_task, 0);
 }
 
@@ -520,11 +685,41 @@ void cam_begin() {
 void cam_loop() {
   camera_fb_t *fb;
 
+  static uint32_t frame_id = 0;
+  static int last_vsync = 0;
+  static int sum_fbs = 0, sum_offered = 0, sum_skipped = 0, sum_bad = 0;
+  static int64_t sum_wait_us = 0;
+  static int64_t sum_start = 0;
+  if (log_verbose && !stream_on) {
+    int64_t now = esp_timer_get_time();
+    if (now - sum_start >= 1000000) {
+      log_summary(sum_fbs, sum_offered, sum_skipped, sum_bad, sum_wait_us);
+      sum_start = now;
+      sum_fbs = sum_offered = sum_skipped = sum_bad = 0;
+      sum_wait_us = 0;
+    }
+  }
   read_commands();
+  int64_t wait_start = esp_timer_get_time();
   fb = esp_camera_fb_get();
+  int64_t got_us = esp_timer_get_time();
+  if (job_done.load(std::memory_order_acquire)) {  // detect is done with job_yuv: hand it to the picture sender
+    publish_picture();
+    job_done.store(false, std::memory_order_relaxed);
+    job_ready.store(false, std::memory_order_release);
+  }
   if (fb == nullptr) {
+    if (log_verbose && !stream_on) {
+      Serial.printf("[cam] fb_get returned nothing after %.1fms\n", (got_us - wait_start) / 1000.0f);
+    }
     return;
   }
+  frame_id++;
+  int vs = vsync_count();
+  int vsync_frames = (vs - last_vsync + vsync_limit) % vsync_limit;
+  last_vsync = vs;
+  sum_fbs++;
+  sum_wait_us += got_us - wait_start;
   static int64_t last_ts = 0;
   int64_t ts = (int64_t)fb->timestamp.tv_sec * 1000000LL + fb->timestamp.tv_usec;
   int frame_ms = 0;
@@ -534,13 +729,28 @@ void cam_loop() {
   last_ts = ts;
   size_t nbytes = (size_t)fb->width * (size_t)fb->height * 2;
   if (fb->format != PIXFORMAT_YUV422 || fb->len < nbytes) {
+    if (log_verbose && !stream_on) {
+      sum_bad++;
+      Serial.printf("[cam] #%u BAD frame: format %d len %u (want %u)\n", (unsigned)frame_id, (int)fb->format,
+                    (unsigned)fb->len, (unsigned)nbytes);
+    }
     esp_camera_fb_return(fb);
     return;
   }
 
-  offer_frame(fb->buf, nbytes, fb->width, fb->height, frame_ms, ts);
+  bool offered = offer_frame(fb->buf, nbytes, fb->width, fb->height, frame_ms, ts, frame_id);
+  int64_t copied_us = esp_timer_get_time();
+  (offered ? sum_offered : sum_skipped)++;
+  size_t fb_len = fb->len;  // fb is not ours after the return below
   if (stream_on) {
     send_picture_some();
   }
   esp_camera_fb_return(fb);
+  if (log_verbose && !stream_on) {
+    int dropped = frame_ms > 0 ? (int)lroundf(frame_ms / sensor_frame_ms) - 1 : 0;
+    Serial.printf("[cam] #%u t=%.1fms vsync+%d dt=%dms (~%d sensor frames dropped) waited=%.1fms age=%.1fms len=%u %s copy=%dus held=%dus\n",
+                  (unsigned)frame_id, got_us / 1000.0f, vsync_frames, frame_ms, dropped, (got_us - wait_start) / 1000.0f, (got_us - ts) / 1000.0f,
+                  (unsigned)fb_len, offered ? "-> detect" : "SKIPPED (detect busy)", (int)(copied_us - got_us),
+                  (int)(esp_timer_get_time() - got_us));
+  }
 }
