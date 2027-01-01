@@ -94,7 +94,11 @@ Core 0 passes each new `x, y` to the control task through a one-slot queue, so t
 ### What's new in V2
 
 - **Runs on a single ESP32-CAM.** Vision and control share one chip, one core each.
-- **New mechanism.** A redesigned base, arms, plate and camera tower in Fusion 360 ([`cad/`](cad/)), with print files in [`print/`](print/).
+- **New mechanism**, redesigned from scratch in Fusion 360 ([`cad/`](cad/)):
+  - **Bigger plate:** about 23 cm across instead of 19 cm, so about 1.5× the area. It is now a 4 mm 3D-printed hexagon instead of 2 mm clear acrylic.
+  - **Bigger machine:** one wide 24 cm base, printed in 3 parts and spliced together. V1 used stacked round plates on standoffs.
+  - **Servos turned inward:** they sit around the edge of the base with their horns pointing to the center. On V1 they sat inside, with the horns pointing out.
+  - **New camera tower:** about 25 cm tall, with a cradle for the ESP32-CAM and guides for the cables.
 - **New inverse kinematics** matching the V2 geometry.
 - **Smoother control.** A smaller, subtracted deadband with no step at its edge, a higher tilt limit, and a tilt direction trim.
 - **Tuning app** ([`firmware/view.py`](firmware/view.py)):
@@ -123,7 +127,6 @@ firmware/          Arduino sketch, and the tuning app view.py
   src/vision/      camera and ball tracking (core 0), USB link to view.py
   src/control/     PID, inverse kinematics and servos (core 1)
 cad/               Fusion 360 design (Ball Balancer V2.f3d)
-print/             3D-print files (.3mf)
 media/             photos and video
 ```
 
