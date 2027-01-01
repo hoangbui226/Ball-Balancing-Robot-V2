@@ -1,6 +1,6 @@
 """Tuning app for the ball balancer: live camera, error plot, PID gains and servo offsets.
 
-    python esp32_firmware/view.py --port COM7
+    python firmware/view.py --port COM7
 
 Close the Serial Monitor first. Save writes the values into pid.c / control.cpp,
 so flash again to keep them after a reset.
@@ -42,12 +42,12 @@ CB_MAX = -8
 Y_MIN = 40
 
 # The gains are read from pid.c and saved back into it
-PID_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pid.c")
+PID_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src/control/pid.c")
 PID_NAMES = ("kp", "ki", "kd", "alpha", "beta", "phi_off")
 PID_LINE = r"(static volatile float {} = )([-+0-9.eE]+)f;"
 
 # Same for the servo offsets in control.cpp
-CONTROL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "control.cpp")
+CONTROL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src/control/control.cpp")
 OFFSET_LINE = r"(volatile float servo_offset_deg\[3\] = \{)([^}]*)(\};)"
 OFFSET_RANGE = 15.0   # degrees
 SERVO_NAMES = ("servo 1 (120 arm)", "servo 2 (+x arm)", "servo 3 (240 arm)")
@@ -63,9 +63,9 @@ def source_int(file, pattern):
     return int(re.search(pattern, source_text(file)).group(1))
 
 
-CENTER_X2 = source_int("control.h", r"int center_x = (-?\d+);")
-CENTER_Y2 = source_int("control.h", r"int center_y = (-?\d+);")
-DEADBAND2 = source_int("control.cpp", r"int deadband = (\d+);")
+CENTER_X2 = source_int("src/control/control.h", r"int center_x = (-?\d+);")
+CENTER_Y2 = source_int("src/control/control.h", r"int center_y = (-?\d+);")
+DEADBAND2 = source_int("src/control/control.cpp", r"int deadband = (\d+);")
 
 PLOT_MS = 10000
 TRAIL_MS = 1500   # length of the yellow path

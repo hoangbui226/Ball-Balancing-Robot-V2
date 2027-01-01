@@ -85,12 +85,11 @@ Core 0 passes each new `x, y` to the control task through a one-slot queue, so t
 
 | | V1 | V2 |
 |---|---|---|
-| Plate | clear acrylic hexagon, 2 mm, about 19 cm across | 3D-printed hexagon, 4 mm, about 23 cm across (about 1.5× the area) |
-| Base | stacked round plates on standoffs, servos inside | one wide printed base (24 cm, printed in 3 parts and spliced), servos spread around the edge |
+| CAD | started from an open-source design | completely redesigned |
 | Arms | servo horns point outward | servo horns point inward |
-| Camera | tower above the plate | printed tower (about 25 cm) with a camera cradle and cable guides |
 | Boards | ESP32-CAM + STM32 Nucleo | ESP32-CAM alone |
-| Control | camera → PID → IK → servos | same pipeline, new tuning adapted to the new CAD |
+| Vision | orange ball tracking in YUV | same |
+| Control | PID → IK → servos, on the STM32 | same pipeline, ported to the ESP32-CAM and adapted to the new CAD |
 
 ### What's new in V2
 
@@ -98,7 +97,7 @@ Core 0 passes each new `x, y` to the control task through a one-slot queue, so t
 - **New mechanism.** A redesigned base, arms, plate and camera tower in Fusion 360 ([`cad/`](cad/)), with print files in [`print/`](print/).
 - **New inverse kinematics** matching the V2 geometry.
 - **Smoother control.** A smaller, subtracted deadband with no step at its edge, a higher tilt limit, and a tilt direction trim.
-- **Tuning app** ([`esp32_firmware/view.py`](esp32_firmware/view.py)):
+- **Tuning app** ([`firmware/view.py`](firmware/view.py)):
   - a full-screen camera view with the ball's path, plus a live plot of the error;
   - PID gains changed live over serial, and saved back into `pid.c`;
   - a **Settings** mode that holds the plate at its level pose while you trim each servo in 0.01° steps;
@@ -120,7 +119,9 @@ The servos take power from the supply, not from the ESP32-CAM. All GNDs are comm
 ## Repository layout
 
 ```
-esp32_firmware/    firmware (vision + control) and the tuning app view.py
+firmware/          Arduino sketch, and the tuning app view.py
+  src/vision/      camera and ball tracking (core 0), USB link to view.py
+  src/control/     PID, inverse kinematics and servos (core 1)
 cad/               Fusion 360 design (Ball Balancer V2.f3d)
 print/             3D-print files (.3mf)
 media/             photos and video
@@ -146,7 +147,7 @@ The camera uses its own internal pins. Do not use GPIO 16 (PSRAM) or GPIO 12 (a 
 ### Build and flash
 
 1. In the Arduino IDE (or arduino-cli), install the **esp32** board package and select **AI-Thinker ESP32-CAM** (`esp32:esp32:esp32cam`).
-2. Open [`esp32_firmware/esp32_firmware.ino`](esp32_firmware/esp32_firmware.ino).
+2. Open [`firmware/firmware.ino`](firmware/firmware.ino).
 3. Connect GPIO 0 to GND, reset the board, then upload.
 4. Disconnect GPIO 0 and reset again. The servos sweep 90° → 115° → 90°, then the plate starts balancing.
 
@@ -156,7 +157,7 @@ VS Code tasks for building and uploading are in `.vscode/tasks.json`.
 
 ```bash
 pip install opencv-python numpy pyserial
-python esp32_firmware/view.py --port COM7
+python firmware/view.py --port COM7
 ```
 
 Close the Arduino Serial Monitor first, because it holds the port.
@@ -190,7 +191,7 @@ Without `view.py`, the ESP32 prints a detailed log that any serial terminal can 
 | `[det]` | each step of finding the ball, and the result |
 | `[ctl]` | how long the control step took, and the delay since the frame started |
 
-The log stops once `view.py` has connected. Reset the ESP32 to get it back. To turn it off, set `log_verbose` to `false` in [`cam.cpp`](esp32_firmware/cam.cpp).
+The log stops once `view.py` has connected. Reset the ESP32 to get it back. To turn it off, set `log_verbose` to `false` in [`cam.cpp`](firmware/src/vision/cam.cpp).
 
 ---
 

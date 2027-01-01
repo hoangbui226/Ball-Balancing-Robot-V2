@@ -19,10 +19,10 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "board_config.h"
-#include "control.h"
+#include "../control/control.h"
 #include "cam.h"
 extern "C" {
-#include "pid.h"
+#include "../control/pid.h"
 }
 
 static const int64_t lost_hold_us = 1000000;      // after 1 s without a ball, level the plate

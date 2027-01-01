@@ -10,8 +10,8 @@
         "-b",
         "esp32:esp32:esp32cam",
         "--build-path",
-        "${workspaceFolder}/.build/esp32_firmware",
-        "${workspaceFolder}/esp32_firmware"
+        "${workspaceFolder}/.build/firmware",
+        "${workspaceFolder}/firmware"
       ],
       "group": "build",
       "problemMatcher": "$gcc"
@@ -28,8 +28,8 @@
         "-b",
         "esp32:esp32:esp32cam",
         "--build-path",
-        "${workspaceFolder}/.build/esp32_firmware",
-        "${workspaceFolder}/esp32_firmware"
+        "${workspaceFolder}/.build/firmware",
+        "${workspaceFolder}/firmware"
       ],
       "group": {
         "kind": "build",
@@ -42,7 +42,7 @@
       "type": "process",
       "command": "python",
       "args": [
-        "${workspaceFolder}/esp32_firmware/view.py",
+        "${workspaceFolder}/firmware/view.py",
         "--port",
         "${input:port}"
       ],

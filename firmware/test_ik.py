@@ -1,7 +1,7 @@
-# Checks ik.c against a brute-force search: python esp32_firmware/test_ik.py
+# Checks ik.c against a brute-force search: python firmware/test_ik.py
 import math, re, sys
 import os
-src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "ik.c"), encoding="utf-8").read()
+src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "src/control/ik.c"), encoding="utf-8").read()
 C = {k: float(v) for k, v in re.findall(r'static const float (\w+) = ([\d.]+)f', src)}
 rt, L2, L1, Rb, h, mt, lv = (C[k] for k in ('top_radius', 'upper_arm', 'lower_arm', 'bottom_radius', 'height', 'max_theta', 'servo_level'))
 s3 = math.sqrt(3)
