@@ -175,6 +175,12 @@ The app shows:
 - the control loop's sample rate;
 - a log with one line per frame: `x`, `y` and `dt`, the milliseconds since the previous position.
 
+In this log, a new position arrives every 16–17 ms, the same pace as the camera's 60 fps:
+
+<p align="center">
+  <img src="media/log.png" alt="view.py log: x, y and dt, with dt at 16 to 17 ms" width="380">
+</p>
+
 From the app you can:
 - **Tune PID live** (kp, ki, kd, alpha, beta, phi_off). Save sends the values to the ESP32 and writes them into `pid.c`.
 - **Open Settings.** The plate holds 90/90/90 and ignores the ball, so you can level it: move each servo offset in 0.1° or 0.01° steps, then Save writes the offsets into `control.cpp`.
