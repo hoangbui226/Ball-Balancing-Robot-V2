@@ -128,6 +128,7 @@ firmware/          Arduino sketch, and the tuning app view.py
   src/control/     PID, inverse kinematics and servos (core 1)
 cad/               Fusion 360 design (Ball Balancer V2.f3d)
 media/             photos and video
+LICENSE            GPL-3.0
 ```
 
 ---
@@ -212,4 +213,9 @@ The log stops once `view.py` has connected. Reset the ESP32 to get it back. To t
 
 ## Credits
 
-The V1 mechanical design started from the CAD of [I-M-Robotics-Lab/Ball-Balancing-Robot](https://github.com/I-M-Robotics-Lab/Ball-Balancing-Robot). V2 builds on V1.
+V2 builds on [V1](https://github.com/hoangbui226/Ball-Balancing-Robot-V1), which started from the open-source [Ball-Balancing-Robot](https://github.com/I-M-Robotics-Lab/Ball-Balancing-Robot) by I-M-Robotics-Lab (GPL-3.0).
+
+- **Control logic:** the PID and inverse kinematics come from their Python code, ported to C in V1 and adapted to the V2 geometry.
+- **CAD:** redesigned from scratch for V2.
+
+Licensed under [GPL-3.0](LICENSE).
