@@ -1,9 +1,12 @@
-// Camera side: grab frames, find the orange ball, hand x, y to the control task, stream pictures to view.py.
-// Core 0: vision only (the camera driver's own task + the detect task).
-// Core 1: control task (control_step: PID, IK, servos) + loop(): frames, commands, pictures, logs.
-// USB: ball line "x: y: frame: q: det:" per frame, or pictures once view.py opens. x, y in half pixels.
-// Commands from view.py: "S ..." camera settings (starts the picture stream), "O cr_min cb_max y_min" orange test,
-// "P kp ki kd alpha beta phi_off" PID gains, "L on o1 o2 o3" settings: hold level + servo offsets (deg).
+// Camera and ball tracking.
+// Core 0 finds the ball, core 1 runs the control loop and everything on USB.
+// Ball positions are in half pixels.
+//
+// Commands from view.py:
+//   S ...                            camera settings, also starts the video
+//   O cr_min cb_max y_min            orange thresholds
+//   P kp ki kd alpha beta phi_off    PID gains
+//   L on o1 o2 o3                    hold the plate level, servo offsets in deg
 
 #include <Arduino.h>
 #include <atomic>
@@ -22,50 +25,49 @@ extern "C" {
 #include "pid.h"
 }
 
-static const int64_t lost_hold_us = 1000000;      // ball lost this long -> report the plate center (plate holds still)
-static const size_t frame_bytes = 160 * 120 * 2;  // QQVGA YUV422
+static const int64_t lost_hold_us = 1000000;      // after 1 s without a ball, level the plate
+static const size_t frame_bytes = 160 * 120 * 2;  // QQVGA, 2 bytes per pixel
 
-// Ball search, in pixels
-static const int cell_size = 8;                   // coarse grid cell, must be even
+// Ball search (pixels)
+static const int cell_size = 8;                   // must be even
 static const int max_cells = (160 / cell_size) * (120 / cell_size);
-static const int window_half = 28;                // centroid window half size (ball radius ~20)
-static const int min_ball_pixels = 30;            // below this: no ball
-static const int centroid_passes = 3;             // centroid passes
+static const int window_half = 28;                // ball radius is about 20
+static const int min_ball_pixels = 30; 
+static const int centroid_passes = 3;
 
-// Orange thresholds, set by "O" commands
+// Orange thresholds
 static volatile int cr_min = 20;
 static volatile int cb_max = -8;
 static volatile int y_min = 40;
 
-// Pictures go out only after view.py sends its first "S"
+// Turned on by the first S command
 static volatile bool stream_on = false;
 
-// Full log of every frame ([cam] on core 1, [det] on core 0) instead of the short "x: y:" line.
-// About 300 bytes per frame; off while pictures stream, like the short line.
+// Print every step of every frame. Set to false for one short line per frame.
+// Nothing is printed while the video is on.
 static const bool log_verbose = true;
-static const float sensor_frame_ms = 1000.0f / 60.0f;  // expected sensor period, to count dropped frames
+static const float sensor_frame_ms = 1000.0f / 60.0f;
 
-// What locate() did, for the verbose log (detect task only)
+// Filled by locate() for the log
 struct LocateLog {
   int best_col;
   int best_row;
-  int best_count;   // orange pixels in the best 3x3 block of cells
+  int best_count;
   int grid_us;
-  int passes;       // centroid passes done
+  int passes;
   float pass_x[3];
   float pass_y[3];
   int pass_n[3];
-  const char *fail; // why no ball, or nullptr
+  const char *fail; // why the ball was not found
 };
 static LocateLog locate_log;
 
-// Sensor frames, counted in hardware on the VSYNC pin (PCNT), next to the camera driver's own VSYNC interrupt.
-// Sensor frames vs frames the driver hands us tells where frames go missing.
-static const int vsync_limit = 30000;  // PCNT wraps to 0 here
+// Count VSYNC pulses in hardware, to see how many frames the camera driver drops
+static const int vsync_limit = 30000;  // counter wraps here
 static pcnt_unit_handle_t vsync_unit = nullptr;
-static std::atomic<int> detect_done{0};  // frames detected, for the 1 s summary
+static std::atomic<int> detect_done{0};
 
-// Before esp_camera_init(), so the driver's VSYNC setup comes last
+// Call before esp_camera_init(), the driver has to set up the VSYNC pin last
 static void vsync_begin() {
   pcnt_unit_config_t unit_cfg = {};
   unit_cfg.low_limit = -1;
@@ -91,13 +93,13 @@ static int vsync_count() {
   return count;
 }
 
-// Sensor-bank register (OV2640 bank 1: bit 8 of reg selects it in the driver's get_reg)
+// 0x100 selects the sensor register bank of the OV2640
 static int sensor_reg(int addr) {
   sensor_t *sensor = esp_camera_sensor_get();
   return sensor->get_reg(sensor, 0x100 | addr, 0xff);
 }
 
-// Once a second: rates and the sensor registers that set its frame time
+// Printed once a second
 static void log_summary(int fbs, int offered, int skipped, int bad, int64_t wait_us_sum) {
   static int64_t last_us = 0;
   static int last_vsync = 0;
@@ -131,32 +133,32 @@ struct BallFit {
   bool found;
   float x;
   float y;
-  float r;    // for view.py only
-  int count;  // orange pixels found
+  float r;    // only drawn in view.py
+  int count;
 };
 
-// Frame buffers shared between loop() (camera) and the detect task
+// job_* belongs to the frame being searched, out_* to the picture being sent
 static BallFit job_fit = {};
 static BallFit out_fit = {};
 
-// Every frame's ball position since the last picture, sent in its header (pictures are ~4/s, frames ~60/s)
+// Video is only ~4 fps, so each picture also carries all the positions since the last one
 struct Sample {
-  uint32_t ms;  // frame time
-  int x;        // half pixels, as given to control_step
+  uint32_t ms;
+  int x;
   int y;
   bool found;
 };
 static const int max_samples = 32;
-static Sample samples[max_samples];  // detect task only
+static Sample samples[max_samples];
 static int sample_count = 0;
-static Sample out_samples[max_samples];  // stable while out_ready
+static Sample out_samples[max_samples];
 static int out_sample_count = 0;
 
 static uint8_t *job_yuv = nullptr;
 static uint8_t *out_yuv = nullptr;
 static size_t job_len = 0;
 static int job_frame_ms = 0;
-static uint32_t job_id = 0;  // camera frame number, for the log
+static uint32_t job_id = 0;
 static int64_t job_ts_us = 0;
 static int job_width = 0;
 static int job_height = 0;
@@ -165,22 +167,21 @@ static int out_width = 0;
 static int out_height = 0;
 static uint32_t out_sum = 0;
 static std::atomic<bool> job_ready{false};
-static std::atomic<bool> job_done{false};  // detect finished job_yuv; loop() publishes it, then frees it
+static std::atomic<bool> job_done{false};
 
-// Detect (core 0) -> control task (core 1): the newest ball position and its log line
+// From the detect task to the control task
 struct BallMsg {
   int x;
   int y;
   uint32_t id;
-  int64_t ts_us;  // frame VSYNC time
-  char text[384]; // log line to print on core 1, or empty
+  int64_t ts_us;  // start of the frame
+  char text[384]; // log line, printed on core 1
 };
-static QueueHandle_t ball_queue = nullptr;  // length 1, overwritten: control always gets the newest frame
-static BallMsg ball_msg;                    // detect task only (too big for its stack)
+static QueueHandle_t ball_queue = nullptr;  // one slot, always holds the newest position
+static BallMsg ball_msg;                    // static, too big for the task stack
 static std::atomic<bool> out_ready{false};
 static TaskHandle_t detect_task = nullptr;
 
-// Camera init: QQVGA YUV422, mirrored, full-speed sensor clock
 static bool start_camera() {
   camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -225,13 +226,13 @@ static bool start_camera() {
   sensor->set_brightness(sensor, 0);
   sensor->set_contrast(sensor, 0);
   sensor->set_saturation(sensor, 0);
-  // Camera looks down: mirror back so x/y match the plate axes. Must come before the raw register writes.
+  // Mirror so x and y match the plate. Has to come before the register writes below.
   sensor->set_hmirror(sensor, 1);
-  // CLKRC 0: full 24 MHz, ~60 fps
+  // No clock divider: 60 fps instead of 30
   sensor->set_reg(sensor, 0xff, 0xff, 0x01);
   sensor->set_reg(sensor, 0x11, 0xff, 0x00);
   sensor->set_reg(sensor, 0xff, 0xff, 0x00);
-  // PCLK divider 4: 2 loses lines (DMA too slow). If frames break, tune this.
+  // Pixel clock divider. 2 is too fast for the DMA and lines go missing.
   sensor->set_reg(sensor, 0xd3, 0xff, 0x04);
   sensor->set_reg(sensor, 0xff, 0xff, 0x01);
   int clkrc = sensor->get_reg(sensor, 0x11, 0xff);
@@ -241,7 +242,6 @@ static bool start_camera() {
   return true;
 }
 
-// Apply one "O", "P" or "S" command from view.py
 static void apply_command(const char *line) {
   int brightness, contrast, saturation, exposure, gain, whitebal, auto_exposure, light;
   int crmin, cbmax, ymin;
@@ -253,7 +253,7 @@ static void apply_command(const char *line) {
   int level_on;
   float offset1, offset2, offset3;
   if (sscanf(line, "L %d %f %f %f", &level_on, &offset1, &offset2, &offset3) == 4) {
-    servo_offset_deg[0] = constrain(offset1, -30.0f, 30.0f);  // more than this is a horn on the wrong spline
+    servo_offset_deg[0] = constrain(offset1, -30.0f, 30.0f);  // if it needs more, remount the horn
     servo_offset_deg[1] = constrain(offset2, -30.0f, 30.0f);
     servo_offset_deg[2] = constrain(offset3, -30.0f, 30.0f);
     level_mode = level_on != 0;
@@ -269,7 +269,7 @@ static void apply_command(const char *line) {
     return;
   }
   stream_on = true;
-  esp_log_level_set("*", ESP_LOG_NONE);  // driver logs (cam_hal ...) go straight to USB and would break pictures
+  esp_log_level_set("*", ESP_LOG_NONE);  // driver messages would corrupt the video
 
   sensor_t *sensor = esp_camera_sensor_get();
   brightness = constrain(brightness, -2, 2);
@@ -299,9 +299,8 @@ static void apply_command(const char *line) {
   }
 }
 
-// Read command lines from USB
 static void read_commands() {
-  static char line[96];  // longest command: "P" + 6 gains
+  static char line[96];
   static int length = 0;
   while (Serial.available()) {
     char c = (char)Serial.read();
@@ -317,7 +316,6 @@ static void read_commands() {
   }
 }
 
-// Picture checksum for view.py
 static uint32_t checksum(const uint8_t *data, size_t len) {
   uint32_t sum = 0;
   for (size_t i = 0; i < len; i++) {
@@ -330,15 +328,15 @@ static int half_px(float v) {
   return (int)lroundf(v * 2.0f);
 }
 
-// Is this Y0 U Y1 V pair orange (cr high, cb low)?
+// p points to Y0 U Y1 V, two pixels that share one color
 static inline bool pair_orange(const uint8_t *p, int crmin, int cbmax) {
   return (int)p[3] - 128 >= crmin && (int)p[1] - 128 <= cbmax;
 }
 
-// Centroid of orange pixels around (cx, cy); returns pixel count
+// Center of the orange pixels around (cx, cy). Returns how many there are.
 static int window_centroid(const uint8_t *yuv, int width, int height, float cx, float cy, int crmin, int cbmax,
                            int ymin, float *out_x, float *out_y) {
-  int x0 = max(0, (int)cx - window_half) & ~1;  // even: start on a YUYV pair
+  int x0 = max(0, (int)cx - window_half) & ~1;  // start on an even pixel
   int x1 = min(width, (int)cx + window_half + 1);
   int y0 = max(0, (int)cy - window_half);
   int y1 = min(height, (int)cy + window_half + 1);
@@ -371,7 +369,7 @@ static int window_centroid(const uint8_t *yuv, int width, int height, float cx, 
   return (int)pixel_count;
 }
 
-// Find the ball: best 3x3 block of orange grid cells, then refine with centroid passes
+// Count orange pixels on a coarse grid, start at the best spot, then refine the center
 static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
   static uint16_t counts[max_cells];
   int cols = width / cell_size;
@@ -456,7 +454,7 @@ static bool locate(const uint8_t *yuv, int width, int height, BallFit *fit) {
   return true;
 }
 
-// Per frame: locate ball (hold last / fall back to center if lost), send x, y to the control task
+// If the ball is lost, keep the last position for a moment, then pretend it is at the center
 static void report_and_control(const uint8_t *yuv, int width, int height, int frame_ms) {
   static int prev_x = center_x;
   static int prev_y = center_y;
@@ -487,7 +485,6 @@ static void report_and_control(const uint8_t *yuv, int width, int height, int fr
   }
   char *text = ball_msg.text;
   text[0] = 0;
-  // Logs are printed on core 1, skipped while pictures stream (text would break their checksum)
   if (!stream_on && !log_verbose) {
     snprintf(text, sizeof(ball_msg.text), "x: %d, y: %d, frame: %d, q: %d, det: %d\n", x, y, frame_ms, queue_us,
              detect_us);
@@ -517,14 +514,14 @@ static void report_and_control(const uint8_t *yuv, int width, int height, int fr
   ball_msg.ts_us = job_ts_us;
   xQueueOverwrite(ball_queue, &ball_msg);
   detect_done.fetch_add(1);
-  if (sample_count == max_samples) {  // picture still sending: drop the oldest
+  if (sample_count == max_samples) {  // full, drop the oldest
     memmove(samples, samples + 1, sizeof(Sample) * (max_samples - 1));
     sample_count--;
   }
   samples[sample_count++] = {(uint32_t)(job_ts_us / 1000), x, y, found};
 }
 
-// Control task (core 1): servos follow every new ball position; a slow servo write no longer holds up vision
+// Core 1
 static void control_loop(void *) {
   static BallMsg msg;
   for (;;) {
@@ -544,7 +541,7 @@ static void control_loop(void *) {
   }
 }
 
-// Hand the finished frame to the picture sender
+// Swap buffers so the finished frame can be sent. Skipped if the last picture is still going out.
 static void publish_picture() {
   uint8_t *swap;
   if (out_ready.load(std::memory_order_acquire) || out_yuv == nullptr) {
@@ -564,13 +561,13 @@ static void publish_picture() {
   out_ready.store(true, std::memory_order_release);
 }
 
-// Detect task (core 0): runs once per offered frame, vision only
+// Core 0
 static void detect_loop(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (job_ready.load(std::memory_order_acquire)) {
       report_and_control(job_yuv, job_width, job_height, job_frame_ms);
-      job_done.store(true, std::memory_order_release);  // loop() publishes the picture and frees job_yuv
+      job_done.store(true, std::memory_order_release);
     }
   }
 }
@@ -578,7 +575,7 @@ static void detect_loop(void *) {
 static size_t picture_pos = 0;
 static bool picture_header_sent = false;
 
-// Picture header: "##YUV w h checksum found x y r count n" + n times " ms x y found", then w*h*2 bytes
+// ##YUV w h checksum found x y r count n, then n times: ms x y found
 static int picture_header(char *text, int size) {
   int len = snprintf(text, size, "##YUV %d %d %u %d %d %d %d %d %d", out_width, out_height, (unsigned)out_sum,
                      out_fit.found ? 1 : 0, half_px(out_fit.x), half_px(out_fit.y), half_px(out_fit.r), out_fit.count,
@@ -591,7 +588,7 @@ static int picture_header(char *text, int size) {
   return len;
 }
 
-// Copy a camera frame to the detect task if it is free
+// Copy the frame for the detect task. Returns false if it is still busy.
 static bool offer_frame(const uint8_t *yuv, size_t len, int width, int height, int frame_ms, int64_t ts_us,
                         uint32_t id) {
   if (detect_task == nullptr || job_yuv == nullptr || len > frame_bytes || len == 0) {
@@ -612,7 +609,7 @@ static bool offer_frame(const uint8_t *yuv, size_t len, int width, int height, i
   return true;
 }
 
-// Send as much of the picture as the USB buffer takes, never blocking
+// Send whatever fits in the USB buffer, without blocking
 static void send_picture_some() {
   size_t left;
   size_t n;
@@ -621,7 +618,7 @@ static void send_picture_some() {
     return;
   }
   if (!picture_header_sent) {
-    char header[1024];  // max: ~60 + 32 samples * 23 chars
+    char header[1024];
     int header_len = picture_header(header, sizeof(header));
     if (Serial.availableForWrite() < header_len) {
       return;
@@ -645,7 +642,6 @@ static void send_picture_some() {
   }
 }
 
-// Camera, frame buffers, then the detect task (core 0). Halts with a message on failure.
 void cam_begin() {
   if (log_verbose) {
     vsync_begin();
@@ -657,7 +653,7 @@ void cam_begin() {
     }
   }
 
-  // Internal RAM first: buffers in PSRAM made the camera driver drop frames
+  // Use internal RAM if possible, the camera drops frames when these are in PSRAM
   job_yuv = (uint8_t *)heap_caps_malloc(frame_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   out_yuv = (uint8_t *)heap_caps_malloc(frame_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   bool internal = job_yuv != nullptr && out_yuv != nullptr;
@@ -676,12 +672,11 @@ void cam_begin() {
     }
   }
   ball_queue = xQueueCreate(1, sizeof(BallMsg));
-  // Above loop() (priority 1), so servos update as soon as a position arrives, even while loop() waits for a frame
+  // Higher priority than loop(), so the servos react right away
   xTaskCreatePinnedToCore(control_loop, "control", 6144, nullptr, 3, nullptr, 1);
   xTaskCreatePinnedToCore(detect_loop, "detect", 8192, nullptr, 2, &detect_task, 0);
 }
 
-// Grab frame, offer it to detection, stream picture if view.py is open
 void cam_loop() {
   camera_fb_t *fb;
 
@@ -703,7 +698,7 @@ void cam_loop() {
   int64_t wait_start = esp_timer_get_time();
   fb = esp_camera_fb_get();
   int64_t got_us = esp_timer_get_time();
-  if (job_done.load(std::memory_order_acquire)) {  // detect is done with job_yuv: hand it to the picture sender
+  if (job_done.load(std::memory_order_acquire)) {
     publish_picture();
     job_done.store(false, std::memory_order_relaxed);
     job_ready.store(false, std::memory_order_release);
@@ -741,7 +736,7 @@ void cam_loop() {
   bool offered = offer_frame(fb->buf, nbytes, fb->width, fb->height, frame_ms, ts, frame_id);
   int64_t copied_us = esp_timer_get_time();
   (offered ? sum_offered : sum_skipped)++;
-  size_t fb_len = fb->len;  // fb is not ours after the return below
+  size_t fb_len = fb->len;  // fb can't be used after it is returned
   if (stream_on) {
     send_picture_some();
   }

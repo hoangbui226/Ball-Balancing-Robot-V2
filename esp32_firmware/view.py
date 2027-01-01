@@ -1,17 +1,11 @@
-"""Ball balancer app for esp32_firmware: full-screen camera, live position plot, PID tuning. The ball is held at the
-plate center.
+"""Tuning app for the ball balancer: live camera, error plot, PID gains and servo offsets.
 
-    python esp32_firmware/view.py --port COM7    (close the Arduino Serial Monitor first)
+    python esp32_firmware/view.py --port COM7
 
-Picture: cyan circle / green cross = ball found by the ESP32, yellow line = its recent path,
-small red square = plate center (control.h) with the deadband size (control.cpp),
-green pixels = pass the orange test (CR_MIN, CB_MAX, Y_MIN below). Left click = print Y, cb, cr there.
-PID boxes: Save (or Enter) sends "P kp ki kd alpha beta phi_off" live and writes them into pid.c
-(start values are read from pid.c, so they stay next time; flash once to keep them after an ESP32 reset).
-Settings button: the plate holds its startup pose (90, 90, 90 + offsets) and ignores the ball until you leave;
-the sliders / buttons move each servo offset live ("L on o1 o2 o3"), Save writes them into control.cpp.
-LOG box: every frame's ball x, y (half pixels) and ms since the previous frame, from the picture headers.
-Keys (outside the boxes): m toggle mask, F11 full screen, Esc leave full screen, q quit.
+Close the Serial Monitor first. Save writes the values into pid.c / control.cpp,
+so flash again to keep them after a reset.
+
+Keys: m mask, F11 full screen, Esc window, q quit. Left click prints the color of a pixel.
 """
 
 from __future__ import annotations
@@ -32,8 +26,7 @@ import serial
 MAGIC = b"##YUV "
 WINDOW = "Ball Balancer"
 
-# Camera settings sent on open ("S" command). LIGHT: 0 auto WB, 1 sunny, 2 cloudy, 3 office, 4 home;
-# a fixed one that keeps the white plate's cb/cr near 0 makes the orange test stable.
+# Camera settings. LIGHT: 0 auto, 1 sunny, 2 cloudy, 3 office, 4 home
 BRIGHTNESS = -2
 CONTRAST = 2
 SATURATION = 0
@@ -43,24 +36,24 @@ WHITEBAL = 1
 AUTO_EXPOSURE = 0
 LIGHT = 0
 
-# Orange test, sent on open, same as cr_min, cb_max, y_min in cam.cpp
+# Orange thresholds, same as in cam.cpp
 CR_MIN = 20
 CB_MAX = -8
 Y_MIN = 40
 
-# PID gains live in pid.c ("static volatile float kp = 0.0053f;"): read on open, written by Save
+# The gains are read from pid.c and saved back into it
 PID_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pid.c")
 PID_NAMES = ("kp", "ki", "kd", "alpha", "beta", "phi_off")
 PID_LINE = r"(static volatile float {} = )([-+0-9.eE]+)f;"
 
-# Servo offsets live in control.cpp ("volatile float servo_offset_deg[3] = {0.0f, 0.0f, 0.0f};")
+# Same for the servo offsets in control.cpp
 CONTROL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "control.cpp")
 OFFSET_LINE = r"(volatile float servo_offset_deg\[3\] = \{)([^}]*)(\};)"
-OFFSET_RANGE = 15.0   # slider range, degrees (the firmware clamps at 30)
+OFFSET_RANGE = 15.0   # degrees
 SERVO_NAMES = ("servo 1 (120 arm)", "servo 2 (+x arm)", "servo 3 (240 arm)")
 
 
-# Plate center and deadband in half pixels, read from the firmware source so the red square matches it
+# Read the plate center and deadband from the firmware, so there is only one place to change them
 def source_text(file):
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), file), encoding="utf-8") as f:
         return f.read()
@@ -74,10 +67,10 @@ CENTER_X2 = source_int("control.h", r"int center_x = (-?\d+);")
 CENTER_Y2 = source_int("control.h", r"int center_y = (-?\d+);")
 DEADBAND2 = source_int("control.cpp", r"int deadband = (\d+);")
 
-PLOT_MS = 10000   # plot window
-TRAIL_MS = 1500   # yellow path on the picture
+PLOT_MS = 10000
+TRAIL_MS = 1500   # length of the yellow path
 
-# Look
+# Colors
 BG = "#101418"
 PANEL_BG = "#181e24"
 FG = "#e6edf3"
@@ -123,7 +116,7 @@ def pid_save(values):
     for name, value in zip(PID_NAMES, values):
         text = f"{value:.6g}"
         if not any(ch in text for ch in ".e"):
-            text += ".0"  # C needs 0.0f, not 0f
+            text += ".0"  # 0f is not valid C
         src, count = re.subn(PID_LINE.format(name), lambda m: f"{m.group(1)}{text}f;", src)
         if count != 1:
             raise ValueError(f"{name} not found once in pid.c")
@@ -156,19 +149,18 @@ def offsets_save(values):
 
 
 def settings_panel(parent, port):
-    """Settings toggle + per-servo offset sliders (0.01 deg steps) and fine buttons. Sends the control.cpp offsets
-    on open (settings off)."""
+    """Settings button with a slider and step buttons for each servo offset."""
     active = tk.BooleanVar(value=False)
     offsets = [tk.DoubleVar(value=v) for v in offsets_load()]
     box = tk.Frame(parent, bg=PANEL_BG)
     box.pack(fill="x", padx=16)
-    body = tk.Frame(box, bg=PANEL_BG)  # shown only while in settings
+    body = tk.Frame(box, bg=PANEL_BG)  # hidden until Settings is open
     status = tk.Label(body, text="", anchor="w", bg=PANEL_BG, font=(FONT, 10))
 
     def send(*_args):
         try:
             values = [round(v.get(), 2) for v in offsets]
-        except tk.TclError:  # a box holds text that is not a number yet
+        except tk.TclError:  # still typing
             return
         port.write(level_command(active.get(), values))
 
@@ -227,7 +219,7 @@ def heading(parent, text):
 
 
 def pid_panel(parent, port):
-    """Boxes for the gains and a Save button (or Enter: send + write pid.c), in parent. Sends the pid.c values on open."""
+    """One box per gain, plus Save (Enter works too)."""
     box = tk.Frame(parent, bg=PANEL_BG)
     box.pack(fill="x", padx=16)
     entries = []
@@ -268,15 +260,15 @@ def pid_panel(parent, port):
 
 
 def to_photo(bgr):
-    """OpenCV picture -> Tk image (raw PPM: fast, no extra packages)."""
+    """OpenCV image to Tk image. PPM is fast and doesn't need Pillow."""
     height, width = bgr.shape[:2]
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     return tk.PhotoImage(data=b"P6 %d %d 255\n" % (width, height) + rgb.tobytes(), format="PPM")
 
 
 def take_frame(buf: bytearray):
-    """Next complete, checksum-valid picture in buf: (yuyv, fit, samples) or None.
-    samples: every frame's (ms, x2, y2, found) since the previous picture (empty from older firmware)."""
+    """Take the next complete picture out of buf, or return None.
+    samples has (ms, x2, y2, found) for every frame since the previous picture."""
     while True:
         start = buf.find(MAGIC)
         if start < 0:
@@ -288,7 +280,7 @@ def take_frame(buf: bytearray):
 
         newline = buf.find(b"\n", len(MAGIC))
         if newline < 0:
-            if len(buf) > 2048:  # no header is this long: junk
+            if len(buf) > 2048:  # too long for a header
                 del buf[: len(MAGIC)]
                 continue
             return None
@@ -299,7 +291,7 @@ def take_frame(buf: bytearray):
             del buf[: len(MAGIC)]
             continue
         if len(parts) == 8:
-            parts.append(0)  # older firmware: no samples
+            parts.append(0)  # older firmware sends no samples
         if len(parts) < 9 or len(parts) != 9 + 4 * parts[8]:
             del buf[: len(MAGIC)]
             continue
@@ -327,7 +319,7 @@ def take_frame(buf: bytearray):
 
 
 def orange_mask(yuyv, cr_min, cb_max, y_min):
-    """Orange test, same rule as the ESP32."""
+    """Same test as on the ESP32."""
     height, width = yuyv.shape[:2]
     quads = yuyv.reshape(height, width // 2, 4).astype(np.int16)
     color = (quads[:, :, 3] - 128 >= cr_min) & (quads[:, :, 1] - 128 <= cb_max)
@@ -336,22 +328,22 @@ def orange_mask(yuyv, cr_min, cb_max, y_min):
 
 
 def color_at(yuyv, x, y):
-    """Mean Y, cb, cr of the 5x5 pixels around (x, y)."""
+    """Average Y, cb, cr around (x, y)."""
     height, width = yuyv.shape[:2]
     y0, y1 = max(0, y - 2), min(height, y + 3)
-    x0 = max(0, x - 2) & ~1  # even: U in even columns, V in odd
+    x0 = max(0, x - 2) & ~1  # U is in even columns, V in odd ones
     x1 = min(width, x0 + 6)
     patch = yuyv[y0:y1, x0:x1].astype(np.float64)
     return patch[:, :, 0].mean(), patch[:, 0::2, 1].mean() - 128, patch[:, 1::2, 1].mean() - 128
 
 
 def screen(value, scale):
-    """Image pixel -> picture pixel."""
+    """Camera pixel to screen pixel."""
     return int(round((value + 0.5) * scale))
 
 
 def render(yuyv, fit, history, mask, click, max_w, max_h):
-    """Camera picture scaled to fit max_w x max_h, with center + deadband, recent path and ball. Returns (bgr, scale)."""
+    """Scale the picture to the window and draw the deadband, the path and the ball on it."""
     height, width = yuyv.shape[:2]
     scale = max(1.0, min(max_w / width, max_h / height))
     show = cv2.cvtColor(yuyv, cv2.COLOR_YUV2BGR_YUYV)
@@ -364,7 +356,7 @@ def render(yuyv, fit, history, mask, click, max_w, max_h):
         return screen(x2 / 2, scale), screen(y2 / 2, scale)
 
     cx, cy = pt(CENTER_X2, CENTER_Y2)
-    half = max(2, round(DEADBAND2 / 2 * scale))  # fixed at the plate center
+    half = max(2, round(DEADBAND2 / 2 * scale))
     cv2.rectangle(show, (cx - half, cy - half), (cx + half, cy + half), (0, 0, 255), thick)
     if history:
         end = history[-1][0]
@@ -384,7 +376,7 @@ def render(yuyv, fit, history, mask, click, max_w, max_h):
 
 
 def draw_plot(plot, history):
-    """Error x, y (ball - plate center, half pixels) over the last PLOT_MS, deadband shaded."""
+    """Plot the x and y error, with the deadband shaded."""
     plot.delete("all")
     width, height = int(plot["width"]), int(plot["height"])
     if not history:
@@ -404,8 +396,8 @@ def draw_plot(plot, history):
     plot.create_line(0, height / 2, width, height / 2, fill="#30363d")
     for i, color in ((1, X_COLOR), (2, Y_COLOR)):
         line = []
-        for s in points + [None]:  # None ends the last run
-            if s is None or not s[3]:  # lost: break the line
+        for s in points + [None]:  # None closes the last line
+            if s is None or not s[3]:  # ball lost, leave a gap
                 if len(line) >= 4:
                     plot.create_line(*line, fill=color, width=2)
                 line = []
@@ -418,7 +410,7 @@ def draw_plot(plot, history):
 
 def main():
     args = parse_args()
-    # Open port, send camera settings (starts the picture stream) and orange test
+    # The camera settings also start the video
     port = serial.Serial(args.port, args.baud, timeout=0)
     try:
         port.set_buffer_size(rx_size=262144, tx_size=4096)
@@ -428,7 +420,7 @@ def main():
     port.write(camera_command())
     port.write(orange_command(CR_MIN, CB_MAX, Y_MIN))
 
-    # Full screen: camera left, panel right
+    # Camera on the left, panel on the right
     root = tk.Tk()
     root.title(WINDOW)
     root.configure(bg=BG)
@@ -468,7 +460,6 @@ def main():
              bg=PANEL_BG, fg=MUTED, font=(FONT, 9), justify="left", anchor="w").pack(
         side="bottom", fill="x", padx=16, pady=12)
 
-    # Log: one line per frame, x y and the time since the previous frame
     log = tk.Text(panel, height=10, bg="#0d1117", fg=FG, font=("Consolas", 10), relief="flat",
                   highlightthickness=0, state="disabled")
     log.pack(side="bottom", fill="x", padx=16)
@@ -477,10 +468,10 @@ def main():
 
     state = {"yuyv": None, "scale": 1.0, "ox": 0, "oy": 0, "click": "", "mask": True, "run": True}
     history = collections.deque(maxlen=PLOT_MS // 10)  # (ms, x2, y2, found, center_x2, center_y2)
-    pictures = collections.deque(maxlen=20)  # arrival times, for pictures/s
+    pictures = collections.deque(maxlen=20)  # arrival times, for the fps
 
     def to_image(event):
-        """Window click -> image pixel (float), or None outside the picture."""
+        """Window position to camera pixel, None if outside the picture."""
         if state["yuyv"] is None:
             return None
         height, width = state["yuyv"].shape[:2]
@@ -491,7 +482,7 @@ def main():
         return None
 
     def on_click(event):
-        view.focus_set()  # leave the PID boxes so keys work
+        view.focus_set()  # so the keys work again after typing in a box
         spot = to_image(event)
         if spot is not None:
             x, y = round(spot[0]), round(spot[1])
@@ -520,7 +511,7 @@ def main():
         while state["run"]:
             root.update()
 
-            # Read USB, keep the newest picture, keep every sample
+            # Only the newest picture is shown, but every position is kept
             pending = port.in_waiting
             if pending:
                 buf.extend(port.read(pending))
@@ -540,7 +531,7 @@ def main():
             if lines:
                 log.config(state="normal")
                 log.insert("end", "\n".join(lines) + "\n")
-                log.delete("1.0", "end-301l")  # keep the last 300 lines
+                log.delete("1.0", "end-301l")  # 300 lines is enough
                 log.see("end")
                 log.config(state="disabled")
             if latest is None:
@@ -550,7 +541,6 @@ def main():
             state["yuyv"] = yuyv
             pictures.append(time.monotonic())
 
-            # Picture, centered in the free space
             max_w, max_h = view.winfo_width(), view.winfo_height()
             show, scale = render(yuyv, fit, history, state["mask"], state["click"], max_w, max_h)
             state["scale"] = scale
@@ -561,7 +551,6 @@ def main():
             view.image = photo
             view.delete("wait")
 
-            # Numbers and plot
             if history:
                 _, x2, y2, found, tx, ty = history[-1]
                 values["ball"].config(text=f"{x2:4d} {y2:4d}")
@@ -576,7 +565,7 @@ def main():
                                     fg=ACCENT if found else "#f85149")
             draw_plot(plot, history)
     except tk.TclError:
-        pass  # window gone
+        pass  # window was closed
     finally:
         port.close()
         try:

@@ -1,18 +1,15 @@
 #pragma once
 
-// Plate center in camera half-pixels. Must match CENTER_X2, CENTER_Y2 in view.py.
-// The camera also reports it as the ball position after the ball is lost for a while.
+// Plate center in half pixels. view.py reads these from here.
 constexpr int center_x = 167;
 constexpr int center_y = 122;
 
-// Settings ("L on o1 o2 o3" from view.py): per-servo offsets in degrees, and level_mode = hold 90, 90, 90 + offsets
-// instead of balancing.
+// Set from view.py
 extern volatile float servo_offset_deg[3];
 extern volatile bool level_mode;
 
-// Sets up the 3 servo PWM outputs and runs the startup sweep (ends with the plate level).
-// Returns false if the LEDC setup failed.
+// Starts the servos and does the startup sweep. Returns false if PWM setup failed.
 bool control_begin();
 
-// x, y: ball position in half-pixels. Call once per camera frame.
+// Call once per frame with the ball position in half pixels
 void control_step(int x, int y);

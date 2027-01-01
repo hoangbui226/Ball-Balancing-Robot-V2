@@ -1,11 +1,10 @@
-// ESP32-CAM ball balancer: cam.cpp finds the ball, control.cpp drives the servos.
+// Ball balancing robot V2, runs on one ESP32-CAM
 #include <Arduino.h>
 #include "cam.h"
 #include "control.h"
 
-static const int usb_baud = 1500000;  // USB, must match view.py
+static const int usb_baud = 1500000;  // same as in view.py
 
-// USB, servos (startup sweep), then camera
 void setup() {
   Serial.setTxBufferSize(65536);
   Serial.begin(usb_baud);

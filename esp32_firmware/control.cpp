@@ -1,4 +1,4 @@
-// Servo control: ball position -> PID -> IK -> 3 servos (ported from STM32 main.c)
+// Ball position in, servo angles out
 #include <Arduino.h>
 #include "driver/mcpwm_prelude.h"
 #include "control.h"
@@ -7,28 +7,26 @@ extern "C" {
 #include "ik.h"
 }
 
-// Servo pins: deg1 (120 arm), deg2 (+x arm), deg3 (240 arm)
+// 120 deg arm, +x arm, 240 deg arm
 static const int servo_pins[3] = {13, 14, 15};
 
-// Servo PWM: MCPWM, 50 Hz. A new pulse width is a register write that takes effect at the next period;
-// LEDC's update waited up to a whole 20 ms period and blocked the camera's interrupts meanwhile.
-static const uint32_t servo_tick_hz = 3200000;               // 0.3125 us steps (~0.03 deg)
-static const uint32_t servo_period_ticks = servo_tick_hz / 50; // 20 ms (the timer period is 16-bit: <= 65535)
+// MCPWM instead of LEDC: updating LEDC could wait for the end of the 20 ms period,
+// and the camera dropped frames because of it.
+static const uint32_t servo_tick_hz = 3200000;               // about 0.03 deg per tick
+static const uint32_t servo_period_ticks = servo_tick_hz / 50; // 50 Hz, has to fit in 16 bits
 static mcpwm_cmpr_handle_t servo_cmpr[3] = {};
 
-// Per-servo mechanical offset, added to every command (e.g. {0, 12, 0}: servo 2 always +12 deg).
-// Set live by "L" (view.py Settings); its Save writes them here, flash to keep them after a reset.
+// Trim in degrees so the plate is level at 90/90/90. Save in view.py writes them here.
 volatile float servo_offset_deg[3] = {3.04f, 5.06f, -3.68f};
-// Settings mode ("L 1 ..."): hold the startup pose (90, 90, 90 + offsets) and ignore the ball
+// True while Settings is open in view.py: hold level, ignore the ball
 volatile bool level_mode = false;
-static const int deadband = 5;             // half pixels; subtracted, so a big one weakens P near center
+static const int deadband = 5;             // half pixels
 
 // 0..180 deg -> 500..2500 us
 static float deg_to_us(float degrees) {
   return 500.0f + constrain(degrees, 0.0f, 180.0f) * 2000.0f / 180.0f;
 }
 
-// Set the 3 servos, 0..180 deg (+ offset)
 static void servos_set_deg(float deg1, float deg2, float deg3) {
   const float degs[3] = {deg1, deg2, deg3};
   for (int i = 0; i < 3; i++) {
@@ -37,7 +35,7 @@ static void servos_set_deg(float deg1, float deg2, float deg3) {
   }
 }
 
-// Configure PWM 50 Hz on the 3 pins: one timer, one operator per servo; pin high at period start, low at its compare
+// One timer for all three. Each pin goes high at the start of the period and low at its compare value.
 static bool servos_attach() {
   mcpwm_timer_handle_t timer = nullptr;
   mcpwm_timer_config_t timer_cfg = {};
@@ -53,7 +51,7 @@ static bool servos_attach() {
     mcpwm_operator_config_t oper_cfg = {};
     oper_cfg.group_id = 0;
     mcpwm_comparator_config_t cmpr_cfg = {};
-    cmpr_cfg.flags.update_cmp_on_tez = true;  // new width starts with the next period: never a cut pulse
+    cmpr_cfg.flags.update_cmp_on_tez = true;  // apply at the next period, never mid-pulse
     mcpwm_generator_config_t gen_cfg = {};
     gen_cfg.gen_gpio_num = servo_pins[i];
     err = mcpwm_new_operator(&oper_cfg, &oper);
@@ -76,7 +74,7 @@ static bool servos_attach() {
   return err == ESP_OK;
 }
 
-// Startup: level (90), all horns up to 105 (direction check), level again
+// Level, all arms up, level again. Quick check that every servo turns the right way.
 static void servos_startup() {
   servos_set_deg(90, 90, 90);
   delay(500);
@@ -86,19 +84,19 @@ static void servos_startup() {
   delay(500);
 }
 
-// One control step per frame: error from the plate center -> deadband -> PID -> IK -> servos
 void control_step(int x, int y) {
   if (level_mode) {
-    servos_set_deg(90, 90, 90);  // offsets may have just changed
+    servos_set_deg(90, 90, 90);  // the offsets may have changed
     return;
   }
   float err_x = x - center_x;
   float err_y = y - center_y;
-  float theta;  // tilt amount
-  float phi;    // tilt direction
-  float deg1, deg2, deg3;  // servo degrees
+  float theta;  // how much to tilt
+  float phi;    // which way
+  float deg1, deg2, deg3;
 
-  // Subtract the deadband (no 0 -> 13 step at its edge, that step kicked the D term)
+  // Subtract the deadband instead of just zeroing inside it, otherwise the error jumps
+  // at the edge and D kicks
   err_x = err_x > deadband ? err_x - deadband : (err_x < -deadband ? err_x + deadband : 0.0f);
   err_y = err_y > deadband ? err_y - deadband : (err_y < -deadband ? err_y + deadband : 0.0f);
   pid(err_x, err_y, &theta, &phi);
@@ -111,7 +109,6 @@ void control_step(int x, int y) {
   }
 }
 
-// Setup PWM + startup sweep
 bool control_begin() {
   if (!servos_attach()) {
     return false;

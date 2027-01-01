@@ -1,6 +1,4 @@
 .build/
 __pycache__/
 *.pyc
-firmware/Debug/
-firmware/Release/
 media/demo_original.mp4

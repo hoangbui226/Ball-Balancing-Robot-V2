@@ -1,4 +1,4 @@
-# IK check: python esp32_firmware/test_ik.py  (ports ik.c to Python, compares with a brute-force solve)
+# Checks ik.c against a brute-force search: python esp32_firmware/test_ik.py
 import math, re, sys
 import os
 src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "ik.c"), encoding="utf-8").read()
@@ -11,7 +11,7 @@ def horn_angle(rho, z):
     if r < 1e-4 or abs(k/r) > 1: return None
     return math.degrees(math.atan2(z, dx) - math.acos(k/r))
 
-def ik(theta, phi):  # same steps as ik_solve
+def ik(theta, phi):  # same math as ik.c
     theta = min(max(theta, 0), mt); t, p = math.radians(theta), math.radians(phi)
     a, b, c = math.sin(t)*math.cos(p), math.sin(t)*math.sin(p), math.cos(t)
     q1, q3 = a - s3*b, a + s3*b
@@ -20,9 +20,9 @@ def ik(theta, phi):  # same steps as ik_solve
     x2, z2 = rt*c/d2, h - rt*a/d2
     x3, y3, z3 = -rt*c/d3, -s3*rt*c/d3, h + rt*q3/d3
     r = [horn_angle(math.hypot(x1, y1), z1), horn_angle(x2, z2), horn_angle(math.hypot(x3, y3), z3)]
-    return None if None in r else [lv + v for v in r]  # servo deg
+    return None if None in r else [lv + v for v in r]
 
-def brute(theta, phi, az):  # independent: joint on tilted plane in arm plane, scan horn angle
+def brute(theta, phi, az):  # try every horn angle and keep the best one
     t, p = math.radians(theta), math.radians(phi)
     a, b, c = math.sin(t)*math.cos(p), math.sin(t)*math.sin(p), math.cos(t)
     k = (a*math.cos(az) + b*math.sin(az)) / c; tt = rt/math.sqrt(1+k*k); rho, z = tt, h - k*tt
@@ -38,8 +38,8 @@ for th in (5, 10, 18, 20):
         for v, az in zip(r, (120, 0, 240)):
             worst = max(worst, abs(v - lv - brute(th, phi, math.radians(az))))
             if th == 18: maxhorn = max(maxhorn, abs(v - lv))
-# tilting toward an arm lowers that arm's horn
+# tilting toward an arm should lower that arm
 for phi, idx in ((120, 0), (0, 1), (240, 2)):
     assert ik(10, phi)[idx] < lv, (phi, ik(10, phi))
-assert ik(25, 0) == ik(20, 0)  # clamped to max_theta
+assert ik(25, 0) == ik(20, 0)  # limited to max_theta
 print(f"level -> {lvl}; max diff vs brute force {worst:.3f} deg; max horn at 18 deg tilt {maxhorn:.1f} deg; all checks passed")

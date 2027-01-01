@@ -1,7 +1,7 @@
 #pragma once
 
-// Start camera, buffers and the detect task. Halts with a message on failure.
+// Starts the camera and the two tasks. Stops here if something fails.
 void cam_begin();
 
-// Call from loop(): grab a frame, hand it to detection, stream the picture to view.py.
+// Call from loop()
 void cam_loop();

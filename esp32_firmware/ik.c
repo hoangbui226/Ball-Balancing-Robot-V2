@@ -2,14 +2,14 @@
 
 #include <math.h>
 
-// Geometry in cm, measured in the V2 CAD (Ball Balancer V2.f3d)
-static const float top_radius = 6.173f;     // ball joint center -> plate center
-static const float upper_arm = 5.000f;      // link: horn-tip pivot -> ball joint center
-static const float lower_arm = 4.500f;      // horn: servo shaft -> horn-tip pivot
-static const float bottom_radius = 10.673f; // servo shaft -> center, horizontal
-static const float height = 5.000f;         // ball joint plane - servo shaft plane, plate level
-static const float max_theta = 20.0f;       // max plate tilt, deg (geometry reaches ~24)
-static const float servo_level = 90.0f;     // servo deg with the horn level (output = servo_level + horn angle)
+// Dimensions in cm, from the CAD
+static const float top_radius = 6.173f;     // plate center to ball joint
+static const float upper_arm = 5.000f;      // link, horn tip to ball joint
+static const float lower_arm = 4.500f;      // servo horn, shaft to tip
+static const float bottom_radius = 10.673f; // base center to servo shaft
+static const float height = 5.000f;         // servo shaft up to ball joint, plate level
+static const float max_theta = 20.0f;       // deg, the arms can reach about 24
+static const float servo_level = 90.0f;     // servo angle where the horn is level
 static const float sqrt3 = 1.73205080757f;
 static const float deg_to_rad = 0.01745329252f;
 static const float rad_to_deg = 57.2957795f;
@@ -19,7 +19,7 @@ static float prev_deg2;
 static float prev_deg3;
 static int held;
 
-// keep the last valid solution
+// reuse the last good angles
 static void keep_last(float *deg1, float *deg2, float *deg3)
 {
   if (held) {
@@ -29,7 +29,6 @@ static void keep_last(float *deg1, float *deg2, float *deg3)
   }
 }
 
-// fix tip amount to (0, max_theta)
 static float clamp_theta(float theta_deg)
 {
   if (theta_deg < 0.0f) {
@@ -41,7 +40,7 @@ static float clamp_theta(float theta_deg)
   return theta_deg;
 }
 
-// plate normal vector (a, b, c) from theta and phi
+// plate normal (a, b, c)
 static void plate_normal(float theta_deg, float phi_deg,
                          float *a, float *b, float *c)
 {
@@ -52,7 +51,7 @@ static void plate_normal(float theta_deg, float phi_deg,
   *c = cosf(theta);
 }
 
-// arm scales q1 and q3 and scale lengths d1, d2, d3
+// helper terms for top_joints
 static int arm_scales(float a, float b, float c,
                       float *q1, float *q3,
                       float *d1, float *d2, float *d3)
@@ -68,7 +67,7 @@ static int arm_scales(float a, float b, float c,
   return 1;
 }
 
-/* Place the three top (plate) joints. Returns 0 if any z is near zero. */
+// positions of the three ball joints under the plate
 static int top_joints(float a, float c, float q1, float q3,
                       float d1, float d2, float d3,
                       float *x1, float *y1, float *z1,
@@ -90,9 +89,9 @@ static int top_joints(float a, float c, float q1, float q3,
   return 1;
 }
 
-/* One arm, in its own vertical plane: servo shaft at (bottom_radius, 0), ball joint at (rho, z).
-   Horn points inward. Returns its elevation in degrees (0 = level, + = up), 0 if unreachable.
-   dx cos(B) + z sin(B) = k, from |horn tip - ball joint| = upper_arm. */
+/* Solve one arm in its own vertical plane. The shaft is at (bottom_radius, 0), the ball joint
+   at (rho, z), and the horn points inward. The link length gives dx*cos(B) + z*sin(B) = k.
+   B is in degrees, positive = up. Returns 0 if the arm can't reach. */
 static int horn_angle(float rho, float z, float *out_deg)
 {
   float dx = bottom_radius - rho;
@@ -107,12 +106,10 @@ static int horn_angle(float rho, float z, float *out_deg)
   if (ratio > 1.0f || ratio < -1.0f) {
     return 0;
   }
-  /* minus branch: the one through the level pose (horn level, link vertical) */
+  // two solutions, this is the one with the horn level when the plate is level
   *out_deg = (atan2f(z, dx) - acosf(ratio)) * rad_to_deg;
   return 1;
 }
-
-/* ---------- public entry ---------- */
 
 int ik_solve(float theta_deg, float phi_deg, float *deg1, float *deg2, float *deg3)
 {
@@ -158,7 +155,7 @@ int ik_solve(float theta_deg, float phi_deg, float *deg1, float *deg2, float *de
     return 0;
   }
 
-  /* horn angle -> servo deg; if the startup sweep moves the horns DOWN, use servo_level - out */
+  // if the arms go down in the startup sweep, change + to -
   out1 = servo_level + out1;
   out2 = servo_level + out2;
   out3 = servo_level + out3;
