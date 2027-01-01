@@ -82,7 +82,7 @@ flowchart LR
    - The ESP32 uses its MCPWM unit. Setting a new angle is only a register write, so the control task does not wait for the 20 ms servo period.
 6. **Ball lost.** If the ball is lost for 1 s, the error goes back to zero and the plate holds still.
 
-### Who does what on the ESP32-CAM
+### ESP32-CAM Dual-core split
 
 | Core 0: vision | Core 1: control and the rest |
 |---|---|
